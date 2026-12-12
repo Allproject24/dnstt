@@ -165,3 +165,8 @@ func closeLanes(lanes []io.ReadWriteCloser) {
 		}
 	}
 }
+
+// Client connects a local stream across multiple bonded lanes.
+func Client(local io.ReadWriteCloser, lanes []io.ReadWriteCloser) error {
+	return Bridge(local, lanes)
+}

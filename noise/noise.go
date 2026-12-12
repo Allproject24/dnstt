@@ -260,3 +260,11 @@ func NewShortTXTCalibrationClient(rwc io.ReadWriteCloser, serverPubkey []byte) (
 func NewShortTXTCalibrationServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (*Socket, error) {
 	return NewServerWithPrologue(rwc, serverPrivkey, []byte(PrologueShortTXTCalibration))
 }
+
+func NewLimitClient(rwc io.ReadWriteCloser, serverPubkey []byte) (*Socket, error) {
+	return NewClientWithPrologue(rwc, serverPubkey, []byte(PrologueLimits))
+}
+
+func NewLimitServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (*Socket, error) {
+	return NewServerWithPrologue(rwc, serverPrivkey, []byte(PrologueLimits))
+}

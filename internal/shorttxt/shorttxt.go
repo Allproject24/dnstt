@@ -95,3 +95,21 @@ func ParseQuery(wire []byte, domain dns.Name) (uint16, dns.Question, []byte, err
 	}
 	return msg.ID, q, raw, nil
 }
+
+func IsQuery(wire []byte, domain dns.Name) bool {
+	_, _, _, err := ParseQuery(wire, domain)
+	return err == nil
+}
+
+func IsExtendedQuery(wire []byte, domain dns.Name) bool {
+	_, _, _, err := ParseExtendedQuery(wire, domain)
+	return err == nil
+}
+
+func BuildExtendedQuery(id uint16, domain dns.Name, raw []byte) ([]byte, error) {
+	return BuildQuery(id, domain, raw)
+}
+
+func ParseExtendedQuery(wire []byte, domain dns.Name) (uint16, dns.Question, []byte, error) {
+	return ParseQuery(wire, domain)
+}
