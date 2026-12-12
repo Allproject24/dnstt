@@ -45,11 +45,12 @@ jobs:
           echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
           gomobile init
 
-      - name: Build Android AAR (dev.epro.slowdns)
+      - name: Build Android AAR (slowdns)
         run: |
           go get golang.org/x/mobile/bind
           mkdir -p build
-          gomobile bind -v -target=android/arm64 -androidapi=21 -javapkg=dev.epro -o build/slowdns.aar ./slowdns
+          # Tambahkan -javapkg=com.domainanda bila ingin mengubah nama package Java di AAR
+          gomobile bind -v -target=android/arm64 -androidapi=21 -o build/slowdns.aar ./slowdns
 
       - uses: actions/upload-artifact@v4
         with:

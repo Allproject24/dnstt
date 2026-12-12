@@ -15,7 +15,7 @@ fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 help() {
 	cat <<EOF
-dnstt-server (libdnstt) VPS Installer
+dnstt-server VPS Installer
 
 Usage: sudo bash $SCRIPT_FILE [install|uninstall|status]
   No argument   Show interactive Install / Uninstall / Status menu.
@@ -132,6 +132,7 @@ do_install() {
 	local proto_mode="standard"
 	local use_calibrate="false"
 	local use_auth="false"
+	local auth_ca_hex=""
 	local mtu_val="0"
 	local extra_args=""
 
@@ -147,10 +148,10 @@ do_install() {
 		use_auth="${DNSTT_REQUIRE_AUTH:-false}"
 		mtu_val="${DNSTT_MTU:-0}"
 		extra_args="${DNSTT_EXTRA_ARGS:-}"
-		echo "Loaded existing settings from $ENV_FILE"
+		echo "Memuat konfigurasi dari $ENV_FILE"
 	else
 		local listen_ip listen_port cal_ans auth_ans
-		ask "Listener IP (kosong/0.0.0.0 untuk semua interface)" "0.0.0.0" listen_ip
+		ask "Listener IP (0.0.0.0 untuk semua interface)" "0.0.0.0" listen_ip
 		ask "UDP port" "53" listen_port
 		if [ "$listen_ip" = "0.0.0.0" ] || [ -z "$listen_ip" ]; then
 			udp_addr=":$listen_port"
@@ -176,25 +177,35 @@ do_install() {
 		fi
 
 		ask "Protocol mode (standard / shorttxt / bond)" "standard" proto_mode
-		ask "Aktifkan fase calibration? (y/n)" "n" cal_ans
+		ask "Aktifkan calibration handshake? (y/n)" "n" cal_ans
 		[[ "$cal_ans" =~ ^[Yy]$ ]] && use_calibrate="true"
 		ask "Aktifkan sessionauth Ed25519? (y/n)" "n" auth_ans
-		[[ "$auth_ans" =~ ^[Yy]$ ]] && use_auth="true"
+		if [[ "$auth_ans" =~ ^[Yy]$ ]]; then
+			use_auth="true"
+			if [ ! -f "$AUTH_CA_PUB" ]; then
+				ask "Tempel hex auth_ca.pub dari pemilik aplikasi (kosong = buat CA baru)" "" auth_ca_hex
+			fi
+		fi
 		ask "Server KCP MTU (0 = auto 220 byte aman DNS)" "0" mtu_val
 	fi
 
 	if [ ! -f "$KEY_FILE" ] || [ ! -f "$PUB_FILE" ]; then
-		echo "Generating Noise X25519 keypair..."
+		echo "Membuat Noise X25519 keypair..."
 		"$WORK_DIR/$bin" -gen-key -privkey-file "$KEY_FILE" -pubkey-file "$PUB_FILE"
 		chmod 600 "$KEY_FILE"
 		chmod 644 "$PUB_FILE"
 	fi
 
-	if [ "$use_auth" = "true" ] && { [ ! -f "$AUTH_CA_KEY" ] || [ ! -f "$AUTH_CA_PUB" ]; }; then
-		echo "Generating self-hosted Ed25519 Auth CA keypair..."
-		"$WORK_DIR/$bin" -gen-auth-ca -auth-ca-key "$AUTH_CA_KEY" -auth-ca-pub "$AUTH_CA_PUB"
-		chmod 600 "$AUTH_CA_KEY"
-		chmod 644 "$AUTH_CA_PUB"
+	if [ "$use_auth" = "true" ] && [ ! -f "$AUTH_CA_PUB" ]; then
+		if [ -n "$auth_ca_hex" ]; then
+			printf '%s\n' "$auth_ca_hex" > "$AUTH_CA_PUB"
+			chmod 644 "$AUTH_CA_PUB"
+		else
+			echo "Membuat Ed25519 Auth CA keypair baru..."
+			"$WORK_DIR/$bin" -gen-auth-ca -auth-ca-key "$AUTH_CA_KEY" -auth-ca-pub "$AUTH_CA_PUB"
+			chmod 600 "$AUTH_CA_KEY"
+			chmod 644 "$AUTH_CA_PUB"
+		fi
 	fi
 
 	local notrack_bindings
@@ -235,7 +246,7 @@ ExecStopPost=+/bin/bash $SCRIPT_FILE __network stop $notrack_bindings"
 
 	cat > "$SYSTEMD_DIR/$SERVICE" <<EOF
 [Unit]
-Description=dnstt-server (libdnstt)
+Description=dnstt-server
 After=network-online.target
 Wants=network-online.target
 
@@ -280,7 +291,7 @@ do_uninstall() {
 	fi
 	rm -f "$SYSTEMD_DIR/$SERVICE"
 	systemctl daemon-reload
-	echo "Service $SERVICE berhasil dihapus (binary & key di $WORK_DIR tetap disimpan)."
+	echo "Service $SERVICE berhasil dihapus (biner & key di $WORK_DIR tetap disimpan)."
 }
 
 do_status() {
