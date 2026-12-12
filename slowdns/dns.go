@@ -24,6 +24,7 @@ type DNSPacketConn struct {
 	mtu        int
 	shortTXT   bool
 	qtype      uint16
+	pollNow    chan struct{}
 }
 
 func computeUploadMTU(domain dns.Name) int {
@@ -97,6 +98,7 @@ func NewDNSPacketConnWithRecordType(transport net.PacketConn, remoteAddr net.Add
 		mtu:             mtu,
 		shortTXT:        isShortTXT,
 		qtype:           qtype,
+		pollNow:         make(chan struct{}, 1),
 	}
 	go c.recvLoop()
 	go c.sendLoop()
@@ -162,6 +164,9 @@ func (c *DNSPacketConn) sendLoop() {
 			}
 			payload = pkt
 			pollTimer.Reset(100 * time.Millisecond)
+		case <-c.pollNow:
+			payload = nil // immediate poll for queued downstream packets
+			pollTimer.Reset(100 * time.Millisecond)
 		case <-pollTimer.C:
 			payload = nil // keepalive / poll
 			pollTimer.Reset(100 * time.Millisecond)
@@ -190,6 +195,10 @@ func (c *DNSPacketConn) recvLoop() {
 		}
 		if combined := dns.DecodeAnswersPayload(msg.Answers, c.domain); len(combined) > 0 {
 			c.QueueIncoming(combined, turbotunnel.DummyAddr{})
+			select {
+			case c.pollNow <- struct{}{}:
+			default:
+			}
 		}
 	}
 }

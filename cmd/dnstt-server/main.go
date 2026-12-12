@@ -120,6 +120,7 @@ func main() {
 	socks5 := flag.Bool("socks5", false, "Enable built-in SOCKS5 mode to route both SSH and V2Ray dynamically")
 	socks5AllowRemote := flag.Bool("socks5-allow-remote", false, "Allow SOCKS5 connections to non-loopback addresses")
 	kcpWindow := flag.Int("kcp-window", 512, "KCP window size")
+	mtuFlag := flag.Int("mtu", 0, "Server KCP MTU (0 = auto safe DNS MTU)")
 	mode := flag.String("mode", "standard", "Noise/protocol mode: standard, shorttxt, bond")
 	calibrate := flag.Bool("calibrate", false, "Enable dnstt-calibration/1: handshake phase")
 
@@ -243,6 +244,11 @@ func main() {
 		conn.SetACKNoDelay(true)
 		conn.SetWriteDelay(false)
 		conn.SetWindowSize(*kcpWindow, *kcpWindow)
+		serverMTU := *mtuFlag
+		if serverMTU <= 0 {
+			serverMTU = 220
+		}
+		conn.SetMtu(serverMTU)
 
 		go handleSession(conn, privKey, *targetAddr, normMode, *calibrate, *requireAuth, caPubHex, bm, *socks5, *socks5AllowRemote)
 	}
