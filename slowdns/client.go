@@ -146,15 +146,109 @@ func openNoiseClient(kcpConn *kcp.UDPSession, pubkey []byte, recordType string, 
 	switch {
 	case strings.Contains(rt, "bond"):
 		return noise.NewBondClient(kcpConn, pubkey)
-	case strings.Contains(rt, "short") && calibrate:
+	case (rt == "ft" || strings.Contains(rt, "short")) && calibrate:
 		return noise.NewShortTXTCalibrationClient(kcpConn, pubkey)
-	case strings.Contains(rt, "short"):
+	case rt == "ft" || strings.Contains(rt, "short"):
 		return noise.NewShortTXTClient(kcpConn, pubkey, false)
 	case calibrate:
 		return noise.NewCalibrationClient(kcpConn, pubkey)
 	default:
 		return noise.NewClient(kcpConn, pubkey)
 	}
+}
+
+func attemptRecordSession(
+	ctx context.Context,
+	inst *instanceEntry,
+	scheme, target string,
+	domain dns.Name,
+	dnsAddr string,
+	pubkey []byte,
+	helloID utls.ClientHelloID,
+	opts clientOptions,
+	recordType string,
+	observer DestinationObserver,
+	protector SocketProtector,
+) ([]*smux.Session, []io.Closer, error) {
+	localOpts := opts
+	localOpts.recordType = recordType
+	lim := automaticTuningLimits(domain, localOpts)
+
+	rt := strings.ToLower(recordType)
+	useBond := strings.Contains(rt, "bond") && opts.sessions > 1
+	laneCount := 1
+	if useBond {
+		laneCount = opts.sessions
+	}
+
+	var closers []io.Closer
+	cleanup := func() {
+		for _, c := range closers {
+			_ = c.Close()
+		}
+	}
+
+	sessions := make([]*smux.Session, 0, laneCount)
+	calKey := domain.String() + "|" + dnsAddr + "|" + recordType
+
+	for i := 0; i < laneCount; i++ {
+		pconn, mtu, err := openTransportPacketConn(ctx, scheme, target, domain, helloID, recordType, observer, protector)
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		closers = append(closers, pconn)
+
+		if lim.Custom && lim.NameSize < mtu {
+			mtu = lim.NameSize
+		}
+
+		kcpConn, err := kcp.NewConn2(turbotunnel.DummyAddr{}, nil, 0, 0, pconn)
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		closers = append(closers, kcpConn)
+		configureClientKCP(kcpConn, mtu, opts.kcpWindow)
+
+		doCalibrate := opts.calibrate && i == 0
+		noiseSock, err := openNoiseClient(kcpConn, pubkey, recordType, doCalibrate)
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		closers = append(closers, noiseSock)
+
+		if doCalibrate {
+			if cached, ok := globalCalibrationCache.get(calKey); ok {
+				log.Printf("calibration cached largest reply: %d", cached)
+			}
+			largest, calErr := calibration.MeasureClient(noiseSock, nil)
+			inst.calibrationPending.Store(false)
+			if calErr == nil && largest > 0 {
+				globalCalibrationCache.putFor(calKey, largest)
+				log.Printf("calibration largest reply: %d", largest)
+			} else {
+				globalCalibrationCache.forget(calKey)
+			}
+		}
+
+		if opts.certHex != "" && opts.privHex != "" {
+			if err := sessionauth.ClientAuthenticate(noiseSock, opts.certHex, opts.privHex); err != nil {
+				cleanup()
+				return nil, nil, err
+			}
+		}
+
+		smuxSess, err := newClientMultiplexer(noiseSock)
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		closers = append(closers, smuxSess)
+		sessions = append(sessions, smuxSess)
+	}
+	return sessions, closers, nil
 }
 
 func runClient(ctx context.Context, inst *instanceEntry, listenTCP *net.TCPAddr, domain dns.Name, dnsAddr string, pubkey []byte, utlsDist string, opts clientOptions, observer DestinationObserver, protector SocketProtector) error {
@@ -172,68 +266,34 @@ func runClient(ctx context.Context, inst *instanceEntry, listenTCP *net.TCPAddr,
 		return err
 	}
 
-	lim := automaticTuningLimits(domain, opts)
-	rt := strings.ToLower(opts.recordType)
-	useBond := strings.Contains(rt, "bond") && opts.sessions > 1
-	laneCount := 1
-	if useBond {
-		laneCount = opts.sessions
+	candidates := recordOrder(domain.String(), dnsAddr, opts.recordType)
+	var (
+		sessions []*smux.Session
+		closers  []io.Closer
+		lastErr  error
+	)
+	selKey := domain.String() + "|" + dnsAddr
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s, c, err := attemptRecordSession(ctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, observer, protector)
+		if err == nil {
+			sessions, closers = s, c
+			globalRecordCache.remember(selKey, cand)
+			break
+		}
+		lastErr = err
 	}
-
-	var closers []io.Closer
+	if len(sessions) == 0 {
+		globalRecordCache.forget(selKey)
+		return lastErr
+	}
 	defer func() {
 		for _, c := range closers {
 			_ = c.Close()
 		}
 	}()
-
-	sessions := make([]*smux.Session, 0, laneCount)
-	for i := 0; i < laneCount; i++ {
-		pconn, mtu, err := openTransportPacketConn(ctx, scheme, target, domain, helloID, opts.recordType, observer, protector)
-		if err != nil {
-			return err
-		}
-		closers = append(closers, pconn)
-
-		if lim.Custom && lim.NameSize < mtu {
-			mtu = lim.NameSize
-		}
-
-		kcpConn, err := kcp.NewConn2(turbotunnel.DummyAddr{}, nil, 0, 0, pconn)
-		if err != nil {
-			return err
-		}
-		closers = append(closers, kcpConn)
-		configureClientKCP(kcpConn, mtu, opts.kcpWindow)
-
-		doCalibrate := opts.calibrate && i == 0
-		noiseSock, err := openNoiseClient(kcpConn, pubkey, opts.recordType, doCalibrate)
-		if err != nil {
-			return err
-		}
-		closers = append(closers, noiseSock)
-
-		if doCalibrate {
-			largest, calErr := calibration.MeasureClient(noiseSock, nil)
-			inst.calibrationPending.Store(false)
-			if calErr == nil && largest > 0 {
-				log.Printf("calibration largest reply: %d", largest)
-			}
-		}
-
-		if opts.certHex != "" && opts.privHex != "" {
-			if err := sessionauth.ClientAuthenticate(noiseSock, opts.certHex, opts.privHex); err != nil {
-				return err
-			}
-		}
-
-		smuxSess, err := newClientMultiplexer(noiseSock)
-		if err != nil {
-			return err
-		}
-		closers = append(closers, smuxSess)
-		sessions = append(sessions, smuxSess)
-	}
 	inst.calibrationPending.Store(false)
 
 	ln, err := net.ListenTCP("tcp", listenTCP)

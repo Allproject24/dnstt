@@ -256,16 +256,17 @@ func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.
 			return
 		}
 		var (
-			msgID uint16
-			q     dns.Question
-			raw   []byte
+			msgID    uint16
+			q        dns.Question
+			raw      []byte
+			ednsSize int
 		)
 		if isShortTXT {
-			id, qq, r, perr := shorttxt.ParseQuery(buf[:n], domain)
+			id, qq, r, esz, perr := shorttxt.ParseQueryWithEDNS(buf[:n], domain)
 			if perr != nil {
 				continue
 			}
-			msgID, q, raw = id, qq, r
+			msgID, q, raw, ednsSize = id, qq, r, esz
 		} else {
 			msg, perr := dns.MessageFromWireFormat(buf[:n])
 			if perr != nil || len(msg.Questions) == 0 {
@@ -304,6 +305,13 @@ func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.
 			ID:        msgID,
 			Flags:     0x8180,
 			Questions: []dns.Question{q},
+		}
+		if ednsSize > 0 {
+			resp.Additional = []dns.RR{{
+				Name:  dns.Name{},
+				Type:  dns.RRTypeOPT,
+				Class: uint16(ednsSize),
+			}}
 		}
 		if len(respPayload) > 0 {
 			if isShortTXT && q.Type == dns.RRTypeTXT {

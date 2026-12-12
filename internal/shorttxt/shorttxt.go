@@ -11,10 +11,11 @@ import (
 const (
 	MaxQNameLen         = 253
 	Base32BudgetDefault = 158
+	DefaultEDNSUDPSize  = 1232
 )
 
 var (
-	b32Encoding    = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+	b32Encoding     = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 	ErrInvalidQuery = errors.New("invalid shorttxt query")
 )
 
@@ -27,7 +28,6 @@ func PayloadSizeForQName(domain dns.Name) int {
 	if avail <= 0 {
 		return 0
 	}
-	// Account for label length octets (1 byte per up to 63 chars).
 	labels := (avail + 63) / 64
 	usableChars := avail - labels
 	if usableChars > Base32BudgetDefault {
@@ -48,7 +48,7 @@ func ExtendedPayloadSize(domain dns.Name, ednsUDPSize int) int {
 	return base
 }
 
-func BuildQuery(id uint16, domain dns.Name, raw []byte) ([]byte, error) {
+func buildBaseMessage(id uint16, domain dns.Name, raw []byte) dns.Message {
 	encoded := b32Encoding.EncodeToString(raw)
 	var labels [][]byte
 	for len(encoded) > 0 {
@@ -63,7 +63,7 @@ func BuildQuery(id uint16, domain dns.Name, raw []byte) ([]byte, error) {
 	qname = append(qname, labels...)
 	qname = append(qname, domain...)
 
-	msg := dns.Message{
+	return dns.Message{
 		ID:    id,
 		Flags: 0x0100,
 		Questions: []dns.Question{{
@@ -72,18 +72,50 @@ func BuildQuery(id uint16, domain dns.Name, raw []byte) ([]byte, error) {
 			Class: dns.ClassIN,
 		}},
 	}
+}
+
+func BuildQuery(id uint16, domain dns.Name, raw []byte) ([]byte, error) {
+	msg := buildBaseMessage(id, domain, raw)
 	return msg.WireFormat()
 }
 
-func ParseQuery(wire []byte, domain dns.Name) (uint16, dns.Question, []byte, error) {
+func BuildQueryWithEDNS(id uint16, domain dns.Name, raw []byte, ednsUDPSize int) ([]byte, error) {
+	if ednsUDPSize <= 0 {
+		ednsUDPSize = DefaultEDNSUDPSize
+	}
+	msg := buildBaseMessage(id, domain, raw)
+	msg.Additional = []dns.RR{{
+		Name:  dns.Name{},
+		Type:  dns.RRTypeOPT,
+		Class: uint16(ednsUDPSize),
+		TTL:   0,
+		Data:  nil,
+	}}
+	return msg.WireFormat()
+}
+
+func BuildExtendedQuery(id uint16, domain dns.Name, raw []byte) ([]byte, error) {
+	return BuildQueryWithEDNS(id, domain, raw, DefaultEDNSUDPSize)
+}
+
+func ExtractEDNSUDPSize(msg dns.Message) (int, bool) {
+	for _, rr := range msg.Additional {
+		if rr.Type == dns.RRTypeOPT {
+			return int(rr.Class), true
+		}
+	}
+	return 0, false
+}
+
+func ParseQueryWithEDNS(wire []byte, domain dns.Name) (uint16, dns.Question, []byte, int, error) {
 	msg, err := dns.MessageFromWireFormat(wire)
 	if err != nil || len(msg.Questions) == 0 {
-		return 0, dns.Question{}, nil, ErrInvalidQuery
+		return 0, dns.Question{}, nil, 0, ErrInvalidQuery
 	}
 	q := msg.Questions[0]
 	prefix, ok := q.Name.TrimSuffix(domain)
 	if !ok || len(prefix) == 0 {
-		return 0, dns.Question{}, nil, ErrInvalidQuery
+		return 0, dns.Question{}, nil, 0, ErrInvalidQuery
 	}
 	var sb strings.Builder
 	for _, label := range prefix {
@@ -91,9 +123,15 @@ func ParseQuery(wire []byte, domain dns.Name) (uint16, dns.Question, []byte, err
 	}
 	raw, err := b32Encoding.DecodeString(strings.ToLower(sb.String()))
 	if err != nil || len(raw) < 8 {
-		return 0, dns.Question{}, nil, ErrInvalidQuery
+		return 0, dns.Question{}, nil, 0, ErrInvalidQuery
 	}
-	return msg.ID, q, raw, nil
+	ednsSize, _ := ExtractEDNSUDPSize(msg)
+	return msg.ID, q, raw, ednsSize, nil
+}
+
+func ParseQuery(wire []byte, domain dns.Name) (uint16, dns.Question, []byte, error) {
+	id, q, raw, _, err := ParseQueryWithEDNS(wire, domain)
+	return id, q, raw, err
 }
 
 func IsQuery(wire []byte, domain dns.Name) bool {
@@ -102,14 +140,17 @@ func IsQuery(wire []byte, domain dns.Name) bool {
 }
 
 func IsExtendedQuery(wire []byte, domain dns.Name) bool {
-	_, _, _, err := ParseExtendedQuery(wire, domain)
-	return err == nil
-}
-
-func BuildExtendedQuery(id uint16, domain dns.Name, raw []byte) ([]byte, error) {
-	return BuildQuery(id, domain, raw)
+	_, _, _, edns, err := ParseQueryWithEDNS(wire, domain)
+	return err == nil && edns > 0
 }
 
 func ParseExtendedQuery(wire []byte, domain dns.Name) (uint16, dns.Question, []byte, error) {
-	return ParseQuery(wire, domain)
+	id, q, raw, edns, err := ParseQueryWithEDNS(wire, domain)
+	if err != nil {
+		return 0, dns.Question{}, nil, err
+	}
+	if edns <= 0 {
+		return 0, dns.Question{}, nil, ErrInvalidQuery
+	}
+	return id, q, raw, nil
 }
