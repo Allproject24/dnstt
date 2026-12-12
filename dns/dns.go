@@ -18,6 +18,8 @@ const (
 	RRTypeTXT   uint16 = 16
 	RRTypeSRV   uint16 = 33
 	RRTypeOPT   uint16 = 41
+	RRTypeSVCB  uint16 = 64
+	RRTypeHTTPS uint16 = 65
 	ClassIN     uint16 = 1
 )
 
@@ -337,6 +339,14 @@ func EncodeRDataForType(rrType uint16, payload []byte, domain Name) []byte {
 		binary.BigEndian.PutUint16(out[4:6], 53)
 		copy(out[6:], nameWire)
 		return out
+	case RRTypeSVCB, RRTypeHTTPS:
+		out := make([]byte, 7+len(payload))
+		binary.BigEndian.PutUint16(out[0:2], 1)     // SvcPriority = 1
+		out[2] = 0x00                             // TargetName = "."
+		binary.BigEndian.PutUint16(out[3:5], 0xff00) // Private-use SvcParamKey
+		binary.BigEndian.PutUint16(out[5:7], uint16(len(payload)))
+		copy(out[7:], payload)
+		return out
 	default:
 		return EncodeRDataTXT(payload)
 	}
@@ -368,6 +378,23 @@ func DecodeAnswersPayload(answers []RR, domain Name) []byte {
 			if len(ans.Data) > 6 {
 				if data, err := DecodeRDataCNAME(ans.Data[6:], domain); err == nil && len(data) > 0 {
 					combined = append(combined, data...)
+				}
+			}
+		case RRTypeSVCB, RRTypeHTTPS:
+			if len(ans.Data) > 2 {
+				if _, off, err := readName(ans.Data, 2); err == nil {
+					for off+4 <= len(ans.Data) {
+						key := binary.BigEndian.Uint16(ans.Data[off : off+2])
+						vlen := int(binary.BigEndian.Uint16(ans.Data[off+2 : off+4]))
+						off += 4
+						if off+vlen > len(ans.Data) {
+							break
+						}
+						if key == 0xff00 && vlen > 0 {
+							combined = append(combined, ans.Data[off:off+vlen]...)
+						}
+						off += vlen
+					}
 				}
 			}
 		}
