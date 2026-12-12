@@ -1,0 +1,6 @@
+build/
+*.aar
+*.so
+*.jar
+server.key
+server.pub
