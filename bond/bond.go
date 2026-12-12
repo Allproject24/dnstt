@@ -14,6 +14,32 @@ var (
 	ErrInvalidLaneCount = errors.New("invalid bond lane count")
 )
 
+type BondHeader struct {
+	ConnID    [16]byte
+	LaneCount uint8
+}
+
+func WriteBondHeader(w io.Writer, connID [16]byte, laneCount uint8) error {
+	var buf [17]byte
+	copy(buf[:16], connID[:])
+	buf[16] = laneCount
+	return writeAll(w, buf[:])
+}
+
+func ReadBondHeader(r io.Reader) (BondHeader, error) {
+	var buf [17]byte
+	if _, err := io.ReadFull(r, buf[:]); err != nil {
+		return BondHeader{}, err
+	}
+	var h BondHeader
+	copy(h.ConnID[:], buf[:16])
+	h.LaneCount = buf[16]
+	if h.LaneCount == 0 {
+		return BondHeader{}, ErrInvalidLaneCount
+	}
+	return h, nil
+}
+
 type frame struct {
 	seq     uint32
 	payload []byte

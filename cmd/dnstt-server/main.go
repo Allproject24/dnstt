@@ -15,14 +15,88 @@ import (
 	"github.com/xtaci/kcp-go/v5"
 	"github.com/xtaci/smux"
 
+	"libdnstt/bond"
 	"libdnstt/dns"
 	"libdnstt/internal/calibration"
+	"libdnstt/internal/shorttxt"
 	"libdnstt/noise"
 	"libdnstt/sessionauth"
 	"libdnstt/turbotunnel"
 )
 
 var base32Encoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+type bondGroup struct {
+	laneCount int
+	lanes     []io.ReadWriteCloser
+	createdAt time.Time
+}
+
+type bondManager struct {
+	mu     sync.Mutex
+	groups map[[16]byte]*bondGroup
+}
+
+func newBondManager() *bondManager {
+	bm := &bondManager{groups: make(map[[16]byte]*bondGroup)}
+	go bm.reapLoop()
+	return bm
+}
+
+func (bm *bondManager) reapLoop() {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		now := time.Now()
+		bm.mu.Lock()
+		for k, g := range bm.groups {
+			if now.Sub(g.createdAt) > 20*time.Second {
+				for _, l := range g.lanes {
+					_ = l.Close()
+				}
+				delete(bm.groups, k)
+			}
+		}
+		bm.mu.Unlock()
+	}
+}
+
+func (bm *bondManager) attach(stream *smux.Stream, targetAddr string) {
+	hdr, err := bond.ReadBondHeader(stream)
+	if err != nil {
+		_ = stream.Close()
+		return
+	}
+	if hdr.LaneCount <= 1 {
+		proxyStream(stream, targetAddr)
+		return
+	}
+
+	var readyLanes []io.ReadWriteCloser
+	bm.mu.Lock()
+	g, ok := bm.groups[hdr.ConnID]
+	if !ok {
+		g = &bondGroup{laneCount: int(hdr.LaneCount), createdAt: time.Now()}
+		bm.groups[hdr.ConnID] = g
+	}
+	g.lanes = append(g.lanes, stream)
+	if len(g.lanes) >= g.laneCount {
+		readyLanes = g.lanes
+		delete(bm.groups, hdr.ConnID)
+	}
+	bm.mu.Unlock()
+
+	if readyLanes != nil {
+		up, err := net.DialTimeout("tcp", targetAddr, 10*time.Second)
+		if err != nil {
+			for _, l := range readyLanes {
+				_ = l.Close()
+			}
+			return
+		}
+		_ = bond.Bridge(up, readyLanes)
+	}
+}
 
 func main() {
 	udpAddr := flag.String("udp", ":5300", "UDP listen address")
@@ -130,7 +204,14 @@ func main() {
 	qconn := turbotunnel.NewQueuePacketConn(pc.LocalAddr(), 30*time.Second)
 	defer qconn.Close()
 
-	go serveDNS(pc, qconn, domain)
+	normMode := strings.ToLower(strings.TrimSpace(*mode))
+	isShortTXT := normMode == "shorttxt" || normMode == "bond"
+	go serveDNS(pc, qconn, domain, isShortTXT)
+
+	var bm *bondManager
+	if normMode == "bond" {
+		bm = newBondManager()
+	}
 
 	kcpLn, err := kcp.ServeConn(nil, 0, 0, qconn)
 	if err != nil {
@@ -149,34 +230,49 @@ func main() {
 		conn.SetWriteDelay(false)
 		conn.SetWindowSize(*kcpWindow, *kcpWindow)
 
-		go handleSession(conn, privKey, *targetAddr, *mode, *calibrate, *requireAuth, caPubHex)
+		go handleSession(conn, privKey, *targetAddr, normMode, *calibrate, *requireAuth, caPubHex, bm)
 	}
 }
 
-func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.Name) {
+func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.Name, isShortTXT bool) {
 	buf := make([]byte, 4096)
 	for {
 		n, peer, err := pc.ReadFrom(buf)
 		if err != nil {
 			return
 		}
-		msg, err := dns.MessageFromWireFormat(buf[:n])
-		if err != nil || len(msg.Questions) == 0 {
-			continue
+		var (
+			msgID uint16
+			q     dns.Question
+			raw   []byte
+		)
+		if isShortTXT {
+			id, qq, r, perr := shorttxt.ParseQuery(buf[:n], domain)
+			if perr != nil {
+				continue
+			}
+			msgID, q, raw = id, qq, r
+		} else {
+			msg, perr := dns.MessageFromWireFormat(buf[:n])
+			if perr != nil || len(msg.Questions) == 0 {
+				continue
+			}
+			q = msg.Questions[0]
+			prefix, ok := q.Name.TrimSuffix(domain)
+			if !ok || len(prefix) == 0 {
+				continue
+			}
+			var b32 strings.Builder
+			for _, l := range prefix {
+				b32.Write(l)
+			}
+			r, derr := base32Encoding.DecodeString(strings.ToUpper(b32.String()))
+			if derr != nil || len(r) < 8 {
+				continue
+			}
+			msgID, raw = msg.ID, r
 		}
-		q := msg.Questions[0]
-		prefix, ok := q.Name.TrimSuffix(domain)
-		if !ok || len(prefix) == 0 {
-			continue
-		}
-		var b32 strings.Builder
-		for _, l := range prefix {
-			b32.Write(l)
-		}
-		raw, err := base32Encoding.DecodeString(strings.ToUpper(b32.String()))
-		if err != nil || len(raw) < 8 {
-			continue
-		}
+
 		var cid turbotunnel.ClientID
 		copy(cid[:], raw[:8])
 		if len(raw) > 8 {
@@ -191,18 +287,30 @@ func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.
 		}
 
 		resp := dns.Message{
-			ID:        msg.ID,
+			ID:        msgID,
 			Flags:     0x8180,
 			Questions: []dns.Question{q},
 		}
 		if len(respPayload) > 0 {
-			resp.Answers = []dns.RR{{
-				Name:  q.Name,
-				Type:  dns.RRTypeTXT,
-				Class: dns.ClassIN,
-				TTL:   60,
-				Data:  dns.EncodeRDataTXT(respPayload),
-			}}
+			if isShortTXT {
+				for _, chunk := range dns.CompactRecord(respPayload, 255) {
+					resp.Answers = append(resp.Answers, dns.RR{
+						Name:  q.Name,
+						Type:  dns.RRTypeTXT,
+						Class: dns.ClassIN,
+						TTL:   60,
+						Data:  dns.EncodeRDataTXT(chunk),
+					})
+				}
+			} else {
+				resp.Answers = []dns.RR{{
+					Name:  q.Name,
+					Type:  dns.RRTypeTXT,
+					Class: dns.ClassIN,
+					TTL:   60,
+					Data:  dns.EncodeRDataTXT(respPayload),
+				}}
+			}
 		}
 		if wire, err := resp.WireFormat(); err == nil {
 			_, _ = pc.WriteTo(wire, peer)
@@ -211,7 +319,7 @@ func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.
 }
 
 func openNoiseServer(conn *kcp.UDPSession, privKey []byte, mode string, calibrate bool) (*noise.Socket, error) {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
+	switch mode {
 	case "bond":
 		return noise.NewBondServer(conn, privKey)
 	case "shorttxt":
@@ -227,7 +335,7 @@ func openNoiseServer(conn *kcp.UDPSession, privKey []byte, mode string, calibrat
 	}
 }
 
-func handleSession(conn *kcp.UDPSession, privKey []byte, targetAddr, mode string, calibrate, requireAuth bool, caPubHex string) {
+func handleSession(conn *kcp.UDPSession, privKey []byte, targetAddr, mode string, calibrate, requireAuth bool, caPubHex string, bm *bondManager) {
 	defer conn.Close()
 	noiseSock, err := openNoiseServer(conn, privKey, mode, calibrate)
 	if err != nil {
@@ -264,7 +372,11 @@ func handleSession(conn *kcp.UDPSession, privKey []byte, targetAddr, mode string
 		if err != nil {
 			return
 		}
-		go proxyStream(stream, targetAddr)
+		if bm != nil {
+			go bm.attach(stream, targetAddr)
+		} else {
+			go proxyStream(stream, targetAddr)
+		}
 	}
 }
 

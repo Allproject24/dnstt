@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"libdnstt/dns"
+	"libdnstt/internal/shorttxt"
 	"libdnstt/turbotunnel"
 )
 
@@ -21,6 +22,7 @@ type DNSPacketConn struct {
 	domain     dns.Name
 	clientID   turbotunnel.ClientID
 	mtu        int
+	shortTXT   bool
 }
 
 func computeUploadMTU(domain dns.Name) int {
@@ -38,14 +40,25 @@ func computeUploadMTU(domain dns.Name) int {
 }
 
 func NewDNSPacketConn(transport net.PacketConn, remoteAddr net.Addr, domain dns.Name) *DNSPacketConn {
+	return NewDNSPacketConnWithMode(transport, remoteAddr, domain, false)
+}
+
+func NewDNSPacketConnWithMode(transport net.PacketConn, remoteAddr net.Addr, domain dns.Name, isShortTXT bool) *DNSPacketConn {
 	cid := turbotunnel.NewClientID()
+	mtu := computeUploadMTU(domain)
+	if isShortTXT {
+		if smtu := shorttxt.PayloadSizeForQName(domain); smtu >= 32 {
+			mtu = smtu
+		}
+	}
 	c := &DNSPacketConn{
 		QueuePacketConn: turbotunnel.NewQueuePacketConn(cid, 30*time.Second),
 		transport:       transport,
 		remoteAddr:      remoteAddr,
 		domain:          domain,
 		clientID:        cid,
-		mtu:             computeUploadMTU(domain),
+		mtu:             mtu,
+		shortTXT:        isShortTXT,
 	}
 	go c.recvLoop()
 	go c.sendLoop()
@@ -58,6 +71,15 @@ func (c *DNSPacketConn) encodeQuery(payload []byte) ([]byte, error) {
 	raw := make([]byte, 8+len(payload))
 	copy(raw[:8], c.clientID[:])
 	copy(raw[8:], payload)
+
+	var idBytes [2]byte
+	_, _ = rand.Read(idBytes[:])
+	id := binary.BigEndian.Uint16(idBytes[:])
+
+	if c.shortTXT {
+		return shorttxt.BuildQuery(id, c.domain, raw)
+	}
+
 	encoded := strings.ToLower(base32Encoding.EncodeToString(raw))
 
 	var qname dns.Name
@@ -71,10 +93,8 @@ func (c *DNSPacketConn) encodeQuery(payload []byte) ([]byte, error) {
 	}
 	qname = append(qname, c.domain...)
 
-	var idBytes [2]byte
-	_, _ = rand.Read(idBytes[:])
 	msg := dns.Message{
-		ID:    binary.BigEndian.Uint16(idBytes[:]),
+		ID:    id,
 		Flags: 0x0100, // RD
 		Questions: []dns.Question{{
 			Name:  qname,
@@ -125,12 +145,16 @@ func (c *DNSPacketConn) recvLoop() {
 		if err != nil {
 			continue
 		}
+		var combined []byte
 		for _, ans := range msg.Answers {
 			if ans.Type == dns.RRTypeTXT {
 				if data, err := dns.DecodeRDataTXT(ans.Data); err == nil && len(data) > 0 {
-					c.QueueIncoming(data, turbotunnel.DummyAddr{})
+					combined = append(combined, data...)
 				}
 			}
+		}
+		if len(combined) > 0 {
+			c.QueueIncoming(combined, turbotunnel.DummyAddr{})
 		}
 	}
 }
