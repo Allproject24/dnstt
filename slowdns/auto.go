@@ -77,7 +77,7 @@ var (
 
 func recordOrder(nsDomain, dnsAddr, recordType string) []string {
 	rt := strings.ToLower(strings.TrimSpace(recordType))
-	if rt != "" && rt != "auto" {
+	if rt != "" && rt != "auto" && rt != "otomatis" {
 		return []string{recordType}
 	}
 	base := []string{"short", "txt", "cname", "https", "svcb", "mx", "ns", "srv", "null"}

@@ -9,10 +9,10 @@ import (
 const (
 	DefaultNameSize    = 223
 	DefaultReceiveSize = 240
-	MinNameSize        = 64
-	MaxNameSize        = 253
-	MinReceiveSize     = 64
-	MaxReceiveSize     = 4096
+	MinNameSize        = 1
+	MaxNameSize        = 255
+	MinReceiveSize     = 512
+	MaxReceiveSize     = 65507
 )
 
 var ErrInvalidLimits = errors.New("invalid DNS size limits")

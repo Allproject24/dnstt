@@ -21,7 +21,8 @@ type TLSPacketConn struct {
 	helloID    utls.ClientHelloID
 	domain     dns.Name
 	clientID   turbotunnel.ClientID
-	mtu        int
+	mtu         int
+	ednsUDPSize int
 	recordType string
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -54,6 +55,21 @@ func NewTLSPacketConnWithRecordType(ctx context.Context, dialer *net.Dialer, add
 
 func (c *TLSPacketConn) MTU() int { return c.mtu }
 
+func (c *TLSPacketConn) SetEDNSUDPSize(size int) {
+	if size >= 512 && size <= 65507 {
+		c.ednsUDPSize = size
+	}
+}
+
+func (c *TLSPacketConn) SetMaxQName(maxQName int) {
+	if maxQName > 0 && maxQName <= 255 {
+		m := computeUploadMTUForQNameLimit(c.domain, maxQName)
+		if m < c.mtu {
+			c.mtu = m
+		}
+	}
+}
+
 func (c *TLSPacketConn) Close() error {
 	c.cancel()
 	c.connMu.Lock()
@@ -66,7 +82,7 @@ func (c *TLSPacketConn) Close() error {
 
 func (c *TLSPacketConn) runConnLoop() {
 	qtype, isShort := parseClientRecordType(c.recordType)
-	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort}
+	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort, ednsUDPSize: c.ednsUDPSize}
 	outQ := c.OutgoingQueue(turbotunnel.DummyAddr{})
 
 	for c.ctx.Err() == nil {

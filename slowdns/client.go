@@ -142,14 +142,19 @@ func openTransportPacketConn(ctx context.Context, scheme, target string, domain 
 	}
 }
 
+func isBondType(rt string) bool {
+	rt = strings.ToLower(strings.TrimSpace(rt))
+	return rt == "bx" || strings.Contains(rt, "bond")
+}
+
 func openNoiseClient(kcpConn *kcp.UDPSession, pubkey []byte, recordType string, calibrate bool) (*noise.Socket, error) {
 	rt := strings.ToLower(strings.TrimSpace(recordType))
 	switch {
-	case strings.Contains(rt, "bond"):
+	case isBondType(rt):
 		return noise.NewBondClient(kcpConn, pubkey)
-	case (rt == "ft" || strings.Contains(rt, "short")) && calibrate:
+	case (rt == "st" || rt == "ft" || strings.Contains(rt, "short")) && calibrate:
 		return noise.NewShortTXTCalibrationClient(kcpConn, pubkey)
-	case rt == "ft" || strings.Contains(rt, "short"):
+	case rt == "st" || rt == "ft" || strings.Contains(rt, "short"):
 		return noise.NewShortTXTClient(kcpConn, pubkey, false)
 	case calibrate:
 		return noise.NewCalibrationClient(kcpConn, pubkey)
@@ -176,7 +181,7 @@ func attemptRecordSession(
 	lim := automaticTuningLimits(domain, localOpts)
 
 	rt := strings.ToLower(recordType)
-	useBond := strings.Contains(rt, "bond") && opts.sessions > 1
+	useBond := isBondType(rt) && opts.sessions > 1
 	laneCount := 1
 	if useBond {
 		laneCount = opts.sessions
@@ -200,8 +205,20 @@ func attemptRecordSession(
 		}
 		closers = append(closers, pconn)
 
-		if lim.Custom && lim.NameSize < mtu {
-			mtu = lim.NameSize
+		if lim.Custom {
+			if tc, ok := pconn.(interface {
+				SetEDNSUDPSize(int)
+				SetMaxQName(int)
+				MTU() int
+			}); ok {
+				if opts.receiveSize > 0 {
+					tc.SetEDNSUDPSize(opts.receiveSize)
+				}
+				if opts.nameSize > 0 {
+					tc.SetMaxQName(opts.nameSize)
+					mtu = tc.MTU()
+				}
+			}
 		}
 
 		kcpConn, err := kcp.NewConn2(turbotunnel.DummyAddr{}, nil, 0, 0, pconn)

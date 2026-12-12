@@ -182,11 +182,32 @@ func listenProtectedUDP(network string, protector SocketProtector) (net.PacketCo
 	return pc, nil
 }
 
-func openUDPPacketConn(rawAddr string, observer DestinationObserver, protector SocketProtector) (net.PacketConn, net.Addr, error) {
-	addrStr := strings.TrimPrefix(rawAddr, "udp://")
-	if !strings.Contains(addrStr, ":") {
-		addrStr += ":53"
+func ensurePort(rawAddr, defaultPort string) string {
+	addr := strings.TrimSpace(rawAddr)
+	if addr == "" {
+		return addr
 	}
+	if _, _, err := net.SplitHostPort(addr); err == nil {
+		return addr
+	}
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+		return addr + ":" + defaultPort
+	}
+	if ip, err := netip.ParseAddr(addr); err == nil {
+		if ip.Is6() {
+			return "[" + addr + "]:" + defaultPort
+		}
+		return addr + ":" + defaultPort
+	}
+	return net.JoinHostPort(addr, defaultPort)
+}
+
+func openUDPPacketConn(rawAddr string, observer DestinationObserver, protector SocketProtector) (net.PacketConn, net.Addr, error) {
+	addrStr := strings.TrimSpace(rawAddr)
+	if len(addrStr) >= 6 && strings.EqualFold(addrStr[:6], "udp://") {
+		addrStr = addrStr[6:]
+	}
+	addrStr = ensurePort(addrStr, "53")
 	udpAddr, err := net.ResolveUDPAddr("udp", addrStr)
 	if err != nil {
 		return nil, nil, err
@@ -214,19 +235,22 @@ func openUDPPacketConn(rawAddr string, observer DestinationObserver, protector S
 }
 
 func parseResolverMode(dnsAddr string) (scheme string, target string, err error) {
-	lower := strings.ToLower(strings.TrimSpace(dnsAddr))
+	trimmed := strings.TrimSpace(dnsAddr)
+	lower := strings.ToLower(trimmed)
 	switch {
+	case lower == "" || lower == "auto" || lower == "otomatis":
+		return "udp", fallbackIPv4Resolvers[0], nil
 	case strings.HasPrefix(lower, "https://"):
-		return "doh", dnsAddr, nil
+		return "doh", trimmed, nil
 	case strings.HasPrefix(lower, "tls://"):
-		return "dot", strings.TrimPrefix(dnsAddr, "tls://"), nil
+		return "dot", ensurePort(trimmed[len("tls://"):], "853"), nil
 	case strings.HasPrefix(lower, "dot://"):
-		return "dot", strings.TrimPrefix(dnsAddr, "dot://"), nil
+		return "dot", ensurePort(trimmed[len("dot://"):], "853"), nil
 	case strings.HasPrefix(lower, "udp://"):
-		return "udp", dnsAddr, nil
+		return "udp", trimmed, nil
 	case strings.Contains(lower, "://"):
 		return "", "", fmt.Errorf("unsupported URL scheme %q", dnsAddr)
 	default:
-		return "udp", dnsAddr, nil
+		return "udp", trimmed, nil
 	}
 }

@@ -21,30 +21,38 @@ type DNSPacketConn struct {
 	remoteAddr net.Addr
 	domain     dns.Name
 	clientID   turbotunnel.ClientID
-	mtu        int
-	shortTXT   bool
+	mtu         int
+	ednsUDPSize int
+	shortTXT    bool
 	qtype      uint16
 	pollNow    chan struct{}
 }
 
-func computeUploadMTU(domain dns.Name) int {
+func computeUploadMTUForQNameLimit(domain dns.Name, maxQName int) int {
+	if maxQName <= 0 || maxQName > 255 {
+		maxQName = 223
+	}
 	domainWireLen := len(domain.WireFormat())
-	avail := 223 - domainWireLen
-	if avail < 32 {
-		return 32
+	avail := maxQName - domainWireLen
+	if avail < 24 {
+		return 24
 	}
 	// Account for 8-byte ClientID + Base32 expansion (5/8)
 	maxRaw := (avail * 5 / 8) - 10
-	if maxRaw < 32 {
-		maxRaw = 32
+	if maxRaw < 24 {
+		maxRaw = 24
 	}
 	return maxRaw
+}
+
+func computeUploadMTU(domain dns.Name) int {
+	return computeUploadMTUForQNameLimit(domain, 223)
 }
 
 func parseClientRecordType(recordType string) (uint16, bool) {
 	rt := strings.ToLower(strings.TrimSpace(recordType))
 	switch {
-	case rt == "ft" || strings.Contains(rt, "short") || strings.Contains(rt, "bond"):
+	case rt == "st" || rt == "ft" || strings.Contains(rt, "short") || strings.Contains(rt, "bond"):
 		return dns.RRTypeTXT, true
 	case rt == "lc" || strings.Contains(rt, "cname"):
 		return dns.RRTypeCNAME, false
@@ -107,6 +115,21 @@ func NewDNSPacketConnWithRecordType(transport net.PacketConn, remoteAddr net.Add
 
 func (c *DNSPacketConn) MTU() int { return c.mtu }
 
+func (c *DNSPacketConn) SetEDNSUDPSize(size int) {
+	if size >= 512 && size <= 65507 {
+		c.ednsUDPSize = size
+	}
+}
+
+func (c *DNSPacketConn) SetMaxQName(maxQName int) {
+	if maxQName > 0 && maxQName <= 255 {
+		m := computeUploadMTUForQNameLimit(c.domain, maxQName)
+		if m < c.mtu {
+			c.mtu = m
+		}
+	}
+}
+
 func (c *DNSPacketConn) encodeQuery(payload []byte) ([]byte, error) {
 	raw := make([]byte, 8+len(payload))
 	copy(raw[:8], c.clientID[:])
@@ -117,7 +140,7 @@ func (c *DNSPacketConn) encodeQuery(payload []byte) ([]byte, error) {
 	id := binary.BigEndian.Uint16(idBytes[:])
 
 	if c.shortTXT {
-		return shorttxt.BuildQuery(id, c.domain, raw)
+		return shorttxt.BuildQueryWithEDNS(id, c.domain, raw, c.ednsUDPSize)
 	}
 
 	encoded := strings.ToLower(base32Encoding.EncodeToString(raw))
@@ -146,6 +169,13 @@ func (c *DNSPacketConn) encodeQuery(payload []byte) ([]byte, error) {
 			Type:  qtype,
 			Class: dns.ClassIN,
 		}},
+	}
+	if c.ednsUDPSize >= 512 {
+		msg.Additional = []dns.RR{{
+			Name:  dns.Name{},
+			Type:  dns.RRTypeOPT,
+			Class: uint16(c.ednsUDPSize),
+		}}
 	}
 	return msg.WireFormat()
 }
@@ -182,7 +212,7 @@ func (c *DNSPacketConn) sendLoop() {
 }
 
 func (c *DNSPacketConn) recvLoop() {
-	buf := make([]byte, 4096)
+	buf := make([]byte, 65535)
 	for {
 		n, _, err := c.transport.ReadFrom(buf)
 		if err != nil {

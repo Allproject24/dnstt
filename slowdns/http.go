@@ -20,7 +20,8 @@ type HTTPPacketConn struct {
 	url        string
 	domain     dns.Name
 	clientID   turbotunnel.ClientID
-	mtu        int
+	mtu         int
+	ednsUDPSize int
 	recordType string
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -52,6 +53,21 @@ func NewHTTPPacketConnWithRecordType(ctx context.Context, client *http.Client, d
 
 func (c *HTTPPacketConn) MTU() int { return c.mtu }
 
+func (c *HTTPPacketConn) SetEDNSUDPSize(size int) {
+	if size >= 512 && size <= 65507 {
+		c.ednsUDPSize = size
+	}
+}
+
+func (c *HTTPPacketConn) SetMaxQName(maxQName int) {
+	if maxQName > 0 && maxQName <= 255 {
+		m := computeUploadMTUForQNameLimit(c.domain, maxQName)
+		if m < c.mtu {
+			c.mtu = m
+		}
+	}
+}
+
 func (c *HTTPPacketConn) Close() error {
 	c.cancel()
 	return c.QueuePacketConn.Close()
@@ -60,7 +76,7 @@ func (c *HTTPPacketConn) Close() error {
 func (c *HTTPPacketConn) sendLoop() {
 	outQ := c.OutgoingQueue(turbotunnel.DummyAddr{})
 	qtype, isShort := parseClientRecordType(c.recordType)
-	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort}
+	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort, ednsUDPSize: c.ednsUDPSize}
 	ticker := time.NewTicker(120 * time.Millisecond)
 	defer ticker.Stop()
 
