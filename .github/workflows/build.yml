@@ -47,6 +47,7 @@ jobs:
 
       - name: Build Android AAR (dev.epro.slowdns)
         run: |
+          go get golang.org/x/mobile/bind
           mkdir -p build
           gomobile bind -v -target=android/arm64 -androidapi=21 -javapkg=dev.epro -o build/slowdns.aar ./slowdns
 
@@ -69,6 +70,7 @@ jobs:
 
       - name: Build dnstt-server (Linux amd64 & arm64)
         run: |
+          go get golang.org/x/mobile/bind
           mkdir -p build
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o build/dnstt-server-amd64 ./cmd/dnstt-server
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o build/dnstt-server-arm64 ./cmd/dnstt-server
