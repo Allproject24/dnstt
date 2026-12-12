@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	utls "github.com/refraction-networking/utls"
 	"github.com/xtaci/kcp-go/v5"
@@ -210,10 +211,14 @@ func attemptRecordSession(
 		}
 		closers = append(closers, kcpConn)
 		configureClientKCP(kcpConn, mtu, opts.kcpWindow)
+		_ = kcpConn.SetDeadline(time.Now().Add(8 * time.Second))
 
 		doCalibrate := opts.calibrate && i == 0
 		noiseSock, err := openNoiseClient(kcpConn, pubkey, recordType, doCalibrate)
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				startupTimeoutMs.Store(8000)
+			}
 			cleanup()
 			return nil, nil, err
 		}
@@ -242,9 +247,13 @@ func attemptRecordSession(
 
 		smuxSess, err := newClientMultiplexer(noiseSock)
 		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				startupTimeoutMs.Store(8000)
+			}
 			cleanup()
 			return nil, nil, err
 		}
+		_ = kcpConn.SetDeadline(time.Time{})
 		closers = append(closers, smuxSess)
 		sessions = append(sessions, smuxSess)
 	}
