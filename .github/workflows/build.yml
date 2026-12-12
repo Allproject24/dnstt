@@ -73,8 +73,12 @@ jobs:
           mkdir -p build
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o build/dnstt-server-amd64 ./cmd/dnstt-server
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o build/dnstt-server-arm64 ./cmd/dnstt-server
+          cp scripts/install.sh build/install.sh
+          chmod +x build/install.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: dnstt-server-linux
-          path: build/dnstt-server-*
+          path: |
+            build/dnstt-server-*
+            build/install.sh
