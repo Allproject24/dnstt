@@ -118,14 +118,14 @@ func handleBondedConn(local net.Conn, sessions []*smux.Session) {
 	_ = bond.Bridge(local, lanes)
 }
 
-func openTransportPacketConn(ctx context.Context, scheme, target string, domain dns.Name, helloID utls.ClientHelloID, isShortTXT bool, observer DestinationObserver, protector SocketProtector) (net.PacketConn, int, error) {
+func openTransportPacketConn(ctx context.Context, scheme, target string, domain dns.Name, helloID utls.ClientHelloID, recordType string, observer DestinationObserver, protector SocketProtector) (net.PacketConn, int, error) {
 	switch scheme {
 	case "udp":
 		udpConn, remoteAddr, err := openUDPPacketConn(target, observer, protector)
 		if err != nil {
 			return nil, 0, err
 		}
-		dnsConn := NewDNSPacketConnWithMode(udpConn, remoteAddr, domain, isShortTXT)
+		dnsConn := NewDNSPacketConnWithRecordType(udpConn, remoteAddr, domain, recordType)
 		return dnsConn, dnsConn.MTU(), nil
 	case "doh":
 		dialer := protectedDialer(protector)
@@ -174,7 +174,6 @@ func runClient(ctx context.Context, inst *instanceEntry, listenTCP *net.TCPAddr,
 
 	lim := automaticTuningLimits(domain, opts)
 	rt := strings.ToLower(opts.recordType)
-	isShortTXT := strings.Contains(rt, "short") || strings.Contains(rt, "bond")
 	useBond := strings.Contains(rt, "bond") && opts.sessions > 1
 	laneCount := 1
 	if useBond {
@@ -190,7 +189,7 @@ func runClient(ctx context.Context, inst *instanceEntry, listenTCP *net.TCPAddr,
 
 	sessions := make([]*smux.Session, 0, laneCount)
 	for i := 0; i < laneCount; i++ {
-		pconn, mtu, err := openTransportPacketConn(ctx, scheme, target, domain, helloID, isShortTXT, observer, protector)
+		pconn, mtu, err := openTransportPacketConn(ctx, scheme, target, domain, helloID, opts.recordType, observer, protector)
 		if err != nil {
 			return err
 		}

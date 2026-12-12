@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/base32"
+	"encoding/binary"
 	"encoding/hex"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,14 +64,14 @@ func (bm *bondManager) reapLoop() {
 	}
 }
 
-func (bm *bondManager) attach(stream *smux.Stream, targetAddr string) {
+func (bm *bondManager) attach(stream *smux.Stream, targetAddr string, socks5, socks5AllowRemote bool) {
 	hdr, err := bond.ReadBondHeader(stream)
 	if err != nil {
 		_ = stream.Close()
 		return
 	}
 	if hdr.LaneCount <= 1 {
-		proxyStream(stream, targetAddr)
+		proxyStream(stream, targetAddr, socks5, socks5AllowRemote)
 		return
 	}
 
@@ -87,6 +90,15 @@ func (bm *bondManager) attach(stream *smux.Stream, targetAddr string) {
 	bm.mu.Unlock()
 
 	if readyLanes != nil {
+		if socks5 {
+			// For bonded SOCKS5, bridge lanes over an in-memory pipe into handleSOCKS5.
+			c1, c2 := net.Pipe()
+			go func() {
+				_ = bond.Bridge(c1, readyLanes)
+			}()
+			handleSOCKS5(c2, socks5AllowRemote)
+			return
+		}
 		up, err := net.DialTimeout("tcp", targetAddr, 10*time.Second)
 		if err != nil {
 			for _, l := range readyLanes {
@@ -104,7 +116,9 @@ func main() {
 	pubKeyFile := flag.String("pubkey-file", "server.pub", "Noise public key hex file (for -gen-key)")
 	genKey := flag.Bool("gen-key", false, "Generate Noise keypair and exit")
 	nsDomain := flag.String("ns", "", "NS domain name (e.g. t.example.com)")
-	targetAddr := flag.String("target", "127.0.0.1:22", "Upstream TCP target (e.g. SSH/SOCKS5)")
+	targetAddr := flag.String("target", "127.0.0.1:22", "Upstream TCP target (e.g. 127.0.0.1:22 for SSH or 127.0.0.1:10000 for V2Ray)")
+	socks5 := flag.Bool("socks5", false, "Enable built-in SOCKS5 mode to route both SSH and V2Ray dynamically")
+	socks5AllowRemote := flag.Bool("socks5-allow-remote", false, "Allow SOCKS5 connections to non-loopback addresses")
 	kcpWindow := flag.Int("kcp-window", 512, "KCP window size")
 	mode := flag.String("mode", "standard", "Noise/protocol mode: standard, shorttxt, bond")
 	calibrate := flag.Bool("calibrate", false, "Enable dnstt-calibration/1: handshake phase")
@@ -199,7 +213,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer pc.Close()
-	log.Printf("dnstt-server (%s, calibrate=%v, auth=%v) listening UDP %s for %s -> %s", *mode, *calibrate, *requireAuth, *udpAddr, *nsDomain, *targetAddr)
+	log.Printf("dnstt-server (%s, calibrate=%v, auth=%v, socks5=%v) listening UDP %s for %s -> %s", *mode, *calibrate, *requireAuth, *socks5, *udpAddr, *nsDomain, *targetAddr)
 
 	qconn := turbotunnel.NewQueuePacketConn(pc.LocalAddr(), 30*time.Second)
 	defer qconn.Close()
@@ -230,7 +244,7 @@ func main() {
 		conn.SetWriteDelay(false)
 		conn.SetWindowSize(*kcpWindow, *kcpWindow)
 
-		go handleSession(conn, privKey, *targetAddr, normMode, *calibrate, *requireAuth, caPubHex, bm)
+		go handleSession(conn, privKey, *targetAddr, normMode, *calibrate, *requireAuth, caPubHex, bm, *socks5, *socks5AllowRemote)
 	}
 }
 
@@ -292,7 +306,15 @@ func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.
 			Questions: []dns.Question{q},
 		}
 		if len(respPayload) > 0 {
-			if isShortTXT {
+			if q.Type == dns.RRTypeCNAME {
+				resp.Answers = []dns.RR{{
+					Name:  q.Name,
+					Type:  dns.RRTypeCNAME,
+					Class: dns.ClassIN,
+					TTL:   60,
+					Data:  dns.EncodeRDataCNAME(respPayload, domain),
+				}}
+			} else if isShortTXT {
 				for _, chunk := range dns.CompactRecord(respPayload, 255) {
 					resp.Answers = append(resp.Answers, dns.RR{
 						Name:  q.Name,
@@ -335,7 +357,7 @@ func openNoiseServer(conn *kcp.UDPSession, privKey []byte, mode string, calibrat
 	}
 }
 
-func handleSession(conn *kcp.UDPSession, privKey []byte, targetAddr, mode string, calibrate, requireAuth bool, caPubHex string, bm *bondManager) {
+func handleSession(conn *kcp.UDPSession, privKey []byte, targetAddr, mode string, calibrate, requireAuth bool, caPubHex string, bm *bondManager, socks5, socks5AllowRemote bool) {
 	defer conn.Close()
 	noiseSock, err := openNoiseServer(conn, privKey, mode, calibrate)
 	if err != nil {
@@ -373,32 +395,122 @@ func handleSession(conn *kcp.UDPSession, privKey []byte, targetAddr, mode string
 			return
 		}
 		if bm != nil {
-			go bm.attach(stream, targetAddr)
+			go bm.attach(stream, targetAddr, socks5, socks5AllowRemote)
 		} else {
-			go proxyStream(stream, targetAddr)
+			go proxyStream(stream, targetAddr, socks5, socks5AllowRemote)
 		}
 	}
 }
 
-func proxyStream(stream *smux.Stream, targetAddr string) {
+func proxyStream(stream io.ReadWriteCloser, targetAddr string, socks5, socks5AllowRemote bool) {
+	if socks5 {
+		handleSOCKS5(stream, socks5AllowRemote)
+		return
+	}
 	defer stream.Close()
 	up, err := net.DialTimeout("tcp", targetAddr, 10*time.Second)
 	if err != nil {
 		return
 	}
 	defer up.Close()
+	pipeBidirectional(stream, up)
+}
 
+func handleSOCKS5(client io.ReadWriteCloser, allowRemote bool) {
+	defer client.Close()
+	var hdr [2]byte
+	if _, err := io.ReadFull(client, hdr[:]); err != nil || hdr[0] != 0x05 {
+		return
+	}
+	methods := make([]byte, int(hdr[1]))
+	if _, err := io.ReadFull(client, methods); err != nil {
+		return
+	}
+	if _, err := client.Write([]byte{0x05, 0x00}); err != nil {
+		return
+	}
+
+	var req [4]byte
+	if _, err := io.ReadFull(client, req[:]); err != nil || req[0] != 0x05 || req[1] != 0x01 {
+		_, _ = client.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	var host string
+	switch req[3] {
+	case 0x01:
+		var ip [4]byte
+		if _, err := io.ReadFull(client, ip[:]); err != nil {
+			return
+		}
+		host = net.IP(ip[:]).String()
+	case 0x03:
+		var l [1]byte
+		if _, err := io.ReadFull(client, l[:]); err != nil {
+			return
+		}
+		dom := make([]byte, int(l[0]))
+		if _, err := io.ReadFull(client, dom); err != nil {
+			return
+		}
+		host = string(dom)
+	case 0x04:
+		var ip [16]byte
+		if _, err := io.ReadFull(client, ip[:]); err != nil {
+			return
+		}
+		host = net.IP(ip[:]).String()
+	default:
+		_, _ = client.Write([]byte{0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	var portBuf [2]byte
+	if _, err := io.ReadFull(client, portBuf[:]); err != nil {
+		return
+	}
+	port := binary.BigEndian.Uint16(portBuf[:])
+
+	if !allowRemote && !isLoopbackHost(host) {
+		_, _ = client.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	dest := net.JoinHostPort(host, strconv.Itoa(int(port)))
+	up, err := net.DialTimeout("tcp", dest, 10*time.Second)
+	if err != nil {
+		_, _ = client.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer up.Close()
+
+	if _, err := client.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	pipeBidirectional(client, up)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func pipeBidirectional(a, b io.ReadWriteCloser) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(up, stream)
-		_ = up.Close()
+		_, _ = io.Copy(b, a)
+		_ = b.Close()
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(stream, up)
-		_ = stream.Close()
+		_, _ = io.Copy(a, b)
+		_ = a.Close()
 	}()
 	wg.Wait()
+	_ = fmt.Sprintf("") // keep fmt available if needed
 }

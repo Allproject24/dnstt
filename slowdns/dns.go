@@ -23,6 +23,7 @@ type DNSPacketConn struct {
 	clientID   turbotunnel.ClientID
 	mtu        int
 	shortTXT   bool
+	useCNAME   bool
 }
 
 func computeUploadMTU(domain dns.Name) int {
@@ -40,10 +41,22 @@ func computeUploadMTU(domain dns.Name) int {
 }
 
 func NewDNSPacketConn(transport net.PacketConn, remoteAddr net.Addr, domain dns.Name) *DNSPacketConn {
-	return NewDNSPacketConnWithMode(transport, remoteAddr, domain, false)
+	return NewDNSPacketConnWithRecordType(transport, remoteAddr, domain, "txt")
 }
 
 func NewDNSPacketConnWithMode(transport net.PacketConn, remoteAddr net.Addr, domain dns.Name, isShortTXT bool) *DNSPacketConn {
+	rt := "txt"
+	if isShortTXT {
+		rt = "short"
+	}
+	return NewDNSPacketConnWithRecordType(transport, remoteAddr, domain, rt)
+}
+
+func NewDNSPacketConnWithRecordType(transport net.PacketConn, remoteAddr net.Addr, domain dns.Name, recordType string) *DNSPacketConn {
+	rt := strings.ToLower(strings.TrimSpace(recordType))
+	isShortTXT := strings.Contains(rt, "short") || strings.Contains(rt, "bond")
+	useCNAME := strings.Contains(rt, "cname")
+
 	cid := turbotunnel.NewClientID()
 	mtu := computeUploadMTU(domain)
 	if isShortTXT {
@@ -59,6 +72,7 @@ func NewDNSPacketConnWithMode(transport net.PacketConn, remoteAddr net.Addr, dom
 		clientID:        cid,
 		mtu:             mtu,
 		shortTXT:        isShortTXT,
+		useCNAME:        useCNAME,
 	}
 	go c.recvLoop()
 	go c.sendLoop()
@@ -93,12 +107,17 @@ func (c *DNSPacketConn) encodeQuery(payload []byte) ([]byte, error) {
 	}
 	qname = append(qname, c.domain...)
 
+	qtype := dns.RRTypeTXT
+	if c.useCNAME {
+		qtype = dns.RRTypeCNAME
+	}
+
 	msg := dns.Message{
 		ID:    id,
 		Flags: 0x0100, // RD
 		Questions: []dns.Question{{
 			Name:  qname,
-			Type:  dns.RRTypeTXT,
+			Type:  qtype,
 			Class: dns.ClassIN,
 		}},
 	}
@@ -147,8 +166,13 @@ func (c *DNSPacketConn) recvLoop() {
 		}
 		var combined []byte
 		for _, ans := range msg.Answers {
-			if ans.Type == dns.RRTypeTXT {
+			switch ans.Type {
+			case dns.RRTypeTXT:
 				if data, err := dns.DecodeRDataTXT(ans.Data); err == nil && len(data) > 0 {
+					combined = append(combined, data...)
+				}
+			case dns.RRTypeCNAME:
+				if data, err := dns.DecodeRDataCNAME(ans.Data, c.domain); err == nil && len(data) > 0 {
 					combined = append(combined, data...)
 				}
 			}

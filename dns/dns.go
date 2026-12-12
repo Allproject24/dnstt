@@ -280,3 +280,36 @@ func DecodeRDataTXT(rdata []byte) ([]byte, error) {
 	}
 	return out.Bytes(), nil
 }
+
+var cnameBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+func EncodeRDataCNAME(payload []byte, domain Name) []byte {
+	enc := cnameBase32.EncodeToString(payload)
+	var name Name
+	for len(enc) > 0 {
+		n := len(enc)
+		if n > 63 {
+			n = 63
+		}
+		name = append(name, []byte(enc[:n]))
+		enc = enc[n:]
+	}
+	name = append(name, domain...)
+	return name.WireFormat()
+}
+
+func DecodeRDataCNAME(rdata []byte, domain Name) ([]byte, error) {
+	name, _, err := readName(rdata, 0)
+	if err != nil {
+		return nil, err
+	}
+	prefix, ok := name.TrimSuffix(domain)
+	if !ok || len(prefix) == 0 {
+		return nil, errors.New("invalid CNAME tunnel data")
+	}
+	var sb strings.Builder
+	for _, l := range prefix {
+		sb.Write(l)
+	}
+	return cnameBase32.DecodeString(strings.ToLower(sb.String()))
+}
