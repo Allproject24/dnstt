@@ -306,15 +306,7 @@ func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.
 			Questions: []dns.Question{q},
 		}
 		if len(respPayload) > 0 {
-			if q.Type == dns.RRTypeCNAME {
-				resp.Answers = []dns.RR{{
-					Name:  q.Name,
-					Type:  dns.RRTypeCNAME,
-					Class: dns.ClassIN,
-					TTL:   60,
-					Data:  dns.EncodeRDataCNAME(respPayload, domain),
-				}}
-			} else if isShortTXT {
+			if isShortTXT && q.Type == dns.RRTypeTXT {
 				for _, chunk := range dns.CompactRecord(respPayload, 255) {
 					resp.Answers = append(resp.Answers, dns.RR{
 						Name:  q.Name,
@@ -325,12 +317,16 @@ func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.
 					})
 				}
 			} else {
+				ansType := q.Type
+				if ansType == 0 {
+					ansType = dns.RRTypeTXT
+				}
 				resp.Answers = []dns.RR{{
 					Name:  q.Name,
-					Type:  dns.RRTypeTXT,
+					Type:  ansType,
 					Class: dns.ClassIN,
 					TTL:   60,
-					Data:  dns.EncodeRDataTXT(respPayload),
+					Data:  dns.EncodeRDataForType(ansType, respPayload, domain),
 				}}
 			}
 		}

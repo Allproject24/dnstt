@@ -130,11 +130,11 @@ func openTransportPacketConn(ctx context.Context, scheme, target string, domain 
 	case "doh":
 		dialer := protectedDialer(protector)
 		httpClient := &http.Client{Transport: makeDoTTransport(dialer, helloID)}
-		dohConn := NewHTTPPacketConn(ctx, httpClient, target, domain)
+		dohConn := NewHTTPPacketConnWithRecordType(ctx, httpClient, target, domain, recordType)
 		return dohConn, dohConn.MTU(), nil
 	case "dot":
 		dialer := protectedDialer(protector)
-		dotConn := NewTLSPacketConn(ctx, dialer, target, helloID, domain)
+		dotConn := NewTLSPacketConnWithRecordType(ctx, dialer, target, helloID, domain, recordType)
 		return dotConn, dotConn.MTU(), nil
 	default:
 		return nil, 0, net.InvalidAddrError("unsupported scheme")

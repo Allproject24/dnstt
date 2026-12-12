@@ -16,18 +16,23 @@ import (
 
 type HTTPPacketConn struct {
 	*turbotunnel.QueuePacketConn
-	client    *http.Client
-	url       string
-	domain    dns.Name
-	clientID  turbotunnel.ClientID
-	mtu       int
-	ctx       context.Context
-	cancel    context.CancelFunc
-	pauseMu   sync.RWMutex
-	pauseTill time.Time
+	client     *http.Client
+	url        string
+	domain     dns.Name
+	clientID   turbotunnel.ClientID
+	mtu        int
+	recordType string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	pauseMu    sync.RWMutex
+	pauseTill  time.Time
 }
 
 func NewHTTPPacketConn(ctx context.Context, client *http.Client, dohURL string, domain dns.Name) *HTTPPacketConn {
+	return NewHTTPPacketConnWithRecordType(ctx, client, dohURL, domain, "txt")
+}
+
+func NewHTTPPacketConnWithRecordType(ctx context.Context, client *http.Client, dohURL string, domain dns.Name, recordType string) *HTTPPacketConn {
 	cctx, cancel := context.WithCancel(ctx)
 	cid := turbotunnel.NewClientID()
 	c := &HTTPPacketConn{
@@ -37,6 +42,7 @@ func NewHTTPPacketConn(ctx context.Context, client *http.Client, dohURL string, 
 		domain:          domain,
 		clientID:        cid,
 		mtu:             computeUploadMTU(domain),
+		recordType:      recordType,
 		ctx:             cctx,
 		cancel:          cancel,
 	}
@@ -53,7 +59,8 @@ func (c *HTTPPacketConn) Close() error {
 
 func (c *HTTPPacketConn) sendLoop() {
 	outQ := c.OutgoingQueue(turbotunnel.DummyAddr{})
-	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID}
+	qtype, isShort := parseClientRecordType(c.recordType)
+	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort}
 	ticker := time.NewTicker(120 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -117,12 +124,8 @@ func (c *HTTPPacketConn) postQuery(wire []byte) {
 	if err != nil {
 		return
 	}
-	for _, ans := range msg.Answers {
-		if ans.Type == dns.RRTypeTXT {
-			if data, err := dns.DecodeRDataTXT(ans.Data); err == nil && len(data) > 0 {
-				c.QueueIncoming(data, turbotunnel.DummyAddr{})
-			}
-		}
+	if combined := dns.DecodeAnswersPayload(msg.Answers, c.domain); len(combined) > 0 {
+		c.QueueIncoming(combined, turbotunnel.DummyAddr{})
 	}
 }
 

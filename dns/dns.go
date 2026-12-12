@@ -314,3 +314,63 @@ func DecodeRDataCNAME(rdata []byte, domain Name) ([]byte, error) {
 	}
 	return cnameBase32.DecodeString(strings.ToLower(sb.String()))
 }
+
+func EncodeRDataForType(rrType uint16, payload []byte, domain Name) []byte {
+	switch rrType {
+	case RRTypeNULL:
+		out := make([]byte, len(payload))
+		copy(out, payload)
+		return out
+	case RRTypeCNAME, RRTypeNS:
+		return EncodeRDataCNAME(payload, domain)
+	case RRTypeMX:
+		nameWire := EncodeRDataCNAME(payload, domain)
+		out := make([]byte, 2+len(nameWire))
+		binary.BigEndian.PutUint16(out[:2], 10)
+		copy(out[2:], nameWire)
+		return out
+	case RRTypeSRV:
+		nameWire := EncodeRDataCNAME(payload, domain)
+		out := make([]byte, 6+len(nameWire))
+		binary.BigEndian.PutUint16(out[0:2], 0)
+		binary.BigEndian.PutUint16(out[2:4], 0)
+		binary.BigEndian.PutUint16(out[4:6], 53)
+		copy(out[6:], nameWire)
+		return out
+	default:
+		return EncodeRDataTXT(payload)
+	}
+}
+
+func DecodeAnswersPayload(answers []RR, domain Name) []byte {
+	var combined []byte
+	for _, ans := range answers {
+		switch ans.Type {
+		case RRTypeTXT:
+			if data, err := DecodeRDataTXT(ans.Data); err == nil && len(data) > 0 {
+				combined = append(combined, data...)
+			}
+		case RRTypeNULL:
+			if len(ans.Data) > 0 {
+				combined = append(combined, ans.Data...)
+			}
+		case RRTypeCNAME, RRTypeNS:
+			if data, err := DecodeRDataCNAME(ans.Data, domain); err == nil && len(data) > 0 {
+				combined = append(combined, data...)
+			}
+		case RRTypeMX:
+			if len(ans.Data) > 2 {
+				if data, err := DecodeRDataCNAME(ans.Data[2:], domain); err == nil && len(data) > 0 {
+					combined = append(combined, data...)
+				}
+			}
+		case RRTypeSRV:
+			if len(ans.Data) > 6 {
+				if data, err := DecodeRDataCNAME(ans.Data[6:], domain); err == nil && len(data) > 0 {
+					combined = append(combined, data...)
+				}
+			}
+		}
+	}
+	return combined
+}

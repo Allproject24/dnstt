@@ -16,19 +16,24 @@ import (
 
 type TLSPacketConn struct {
 	*turbotunnel.QueuePacketConn
-	dialer   *net.Dialer
-	addr     string
-	helloID  utls.ClientHelloID
-	domain   dns.Name
-	clientID turbotunnel.ClientID
-	mtu      int
-	ctx      context.Context
-	cancel   context.CancelFunc
-	connMu   sync.Mutex
-	conn     net.Conn
+	dialer     *net.Dialer
+	addr       string
+	helloID    utls.ClientHelloID
+	domain     dns.Name
+	clientID   turbotunnel.ClientID
+	mtu        int
+	recordType string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	connMu     sync.Mutex
+	conn       net.Conn
 }
 
 func NewTLSPacketConn(ctx context.Context, dialer *net.Dialer, addr string, helloID utls.ClientHelloID, domain dns.Name) *TLSPacketConn {
+	return NewTLSPacketConnWithRecordType(ctx, dialer, addr, helloID, domain, "txt")
+}
+
+func NewTLSPacketConnWithRecordType(ctx context.Context, dialer *net.Dialer, addr string, helloID utls.ClientHelloID, domain dns.Name, recordType string) *TLSPacketConn {
 	cctx, cancel := context.WithCancel(ctx)
 	cid := turbotunnel.NewClientID()
 	c := &TLSPacketConn{
@@ -39,6 +44,7 @@ func NewTLSPacketConn(ctx context.Context, dialer *net.Dialer, addr string, hell
 		domain:          domain,
 		clientID:        cid,
 		mtu:             computeUploadMTU(domain),
+		recordType:      recordType,
 		ctx:             cctx,
 		cancel:          cancel,
 	}
@@ -59,7 +65,8 @@ func (c *TLSPacketConn) Close() error {
 }
 
 func (c *TLSPacketConn) runConnLoop() {
-	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID}
+	qtype, isShort := parseClientRecordType(c.recordType)
+	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort}
 	outQ := c.OutgoingQueue(turbotunnel.DummyAddr{})
 
 	for c.ctx.Err() == nil {
@@ -93,12 +100,8 @@ func (c *TLSPacketConn) runConnLoop() {
 				if err != nil {
 					continue
 				}
-				for _, ans := range msg.Answers {
-					if ans.Type == dns.RRTypeTXT {
-						if data, err := dns.DecodeRDataTXT(ans.Data); err == nil && len(data) > 0 {
-							c.QueueIncoming(data, turbotunnel.DummyAddr{})
-						}
-					}
+				if combined := dns.DecodeAnswersPayload(msg.Answers, c.domain); len(combined) > 0 {
+					c.QueueIncoming(combined, turbotunnel.DummyAddr{})
 				}
 			}
 		}()
@@ -126,11 +129,17 @@ func (c *TLSPacketConn) runConnLoop() {
 			}
 			var hdr [2]byte
 			binary.BigEndian.PutUint16(hdr[:], uint16(len(wire)))
-			if _, err := conn.Write(append(hdr[:], wire...)); err != nil {
+			if _, err := conn.Write(hdr[:]); err != nil {
+				break sendLoop
+			}
+			if _, err := conn.Write(wire); err != nil {
 				break sendLoop
 			}
 		}
 		ticker.Stop()
 		_ = conn.Close()
+		<-done
 	}
 }
+
+var _ net.PacketConn = (*TLSPacketConn)(nil)
