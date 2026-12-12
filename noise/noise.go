@@ -12,7 +12,14 @@ import (
 	"github.com/flynn/noise"
 )
 
-var prologue = []byte("dnstt 2020-04-13")
+const (
+	PrologueStandard            = "dnstt 2020-04-13"
+	PrologueShortTXT            = "dnstt-txt-short/1"
+	PrologueShortTXTBond        = "dnstt-txt-short/1/bond"
+	PrologueCalibration         = "dnstt-calibration/1:"
+	PrologueShortTXTCalibration = "dnstt-calibration/1:dnstt-txt-short/1"
+	PrologueLimits              = "dnstt-limits/1:"
+)
 
 var cipherSuite = noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, noise.HashBLAKE2s)
 
@@ -137,17 +144,17 @@ func RequestClose(rwc io.ReadWriteCloser) error {
 	return rwc.Close()
 }
 
-func NewClient(rwc io.ReadWriteCloser, serverPubkey []byte) (*Socket, error) {
+func NewClientWithPrologue(rwc io.ReadWriteCloser, serverPubkey []byte, prologue []byte) (*Socket, error) {
 	if len(serverPubkey) != 32 {
 		return nil, errors.New("invalid server public key length")
 	}
 	hs, err := noise.NewHandshakeState(noise.Config{
-		CipherSuite:   cipherSuite,
-		Pattern:       noise.HandshakeNK,
-		Initiator:     true,
-		Prologue:      prologue,
-		PeerStatic:    serverPubkey,
-		Random:        rand.Reader,
+		CipherSuite: cipherSuite,
+		Pattern:     noise.HandshakeNK,
+		Initiator:   true,
+		Prologue:    prologue,
+		PeerStatic:  serverPubkey,
+		Random:      rand.Reader,
 	})
 	if err != nil {
 		return nil, err
@@ -170,12 +177,10 @@ func NewClient(rwc io.ReadWriteCloser, serverPubkey []byte) (*Socket, error) {
 	return newSocket(rwc, cs1, cs2), nil
 }
 
-func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (*Socket, error) {
+func NewServerWithPrologue(rwc io.ReadWriteCloser, serverPrivkey []byte, prologue []byte) (*Socket, error) {
 	if len(serverPrivkey) != 32 {
 		return nil, errors.New("invalid server private key length")
 	}
-	pub := cipherSuite.GenerateKeypair
-	_ = pub
 	var pubkey [32]byte
 	hs, err := noise.NewHandshakeState(noise.Config{
 		CipherSuite: cipherSuite,
@@ -206,4 +211,52 @@ func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (*Socket, error) {
 		return nil, err
 	}
 	return newSocket(rwc, cs2, cs1), nil
+}
+
+func NewClient(rwc io.ReadWriteCloser, serverPubkey []byte) (*Socket, error) {
+	return NewClientWithPrologue(rwc, serverPubkey, []byte(PrologueStandard))
+}
+
+func NewServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (*Socket, error) {
+	return NewServerWithPrologue(rwc, serverPrivkey, []byte(PrologueStandard))
+}
+
+func NewShortTXTClient(rwc io.ReadWriteCloser, serverPubkey []byte, bond bool) (*Socket, error) {
+	p := PrologueShortTXT
+	if bond {
+		p = PrologueShortTXTBond
+	}
+	return NewClientWithPrologue(rwc, serverPubkey, []byte(p))
+}
+
+func NewShortTXTServer(rwc io.ReadWriteCloser, serverPrivkey []byte, bond bool) (*Socket, error) {
+	p := PrologueShortTXT
+	if bond {
+		p = PrologueShortTXTBond
+	}
+	return NewServerWithPrologue(rwc, serverPrivkey, []byte(p))
+}
+
+func NewBondClient(rwc io.ReadWriteCloser, serverPubkey []byte) (*Socket, error) {
+	return NewClientWithPrologue(rwc, serverPubkey, []byte(PrologueShortTXTBond))
+}
+
+func NewBondServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (*Socket, error) {
+	return NewServerWithPrologue(rwc, serverPrivkey, []byte(PrologueShortTXTBond))
+}
+
+func NewCalibrationClient(rwc io.ReadWriteCloser, serverPubkey []byte) (*Socket, error) {
+	return NewClientWithPrologue(rwc, serverPubkey, []byte(PrologueCalibration))
+}
+
+func NewCalibrationServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (*Socket, error) {
+	return NewServerWithPrologue(rwc, serverPrivkey, []byte(PrologueCalibration))
+}
+
+func NewShortTXTCalibrationClient(rwc io.ReadWriteCloser, serverPubkey []byte) (*Socket, error) {
+	return NewClientWithPrologue(rwc, serverPubkey, []byte(PrologueShortTXTCalibration))
+}
+
+func NewShortTXTCalibrationServer(rwc io.ReadWriteCloser, serverPrivkey []byte) (*Socket, error) {
+	return NewServerWithPrologue(rwc, serverPrivkey, []byte(PrologueShortTXTCalibration))
 }
