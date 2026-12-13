@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"libdnstt/dns"
@@ -21,7 +22,7 @@ type HTTPPacketConn struct {
 	domain     dns.Name
 	clientID   turbotunnel.ClientID
 	mtu         int
-	ednsUDPSize int
+	ednsUDPSize atomic.Int32
 	recordType string
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -55,7 +56,7 @@ func (c *HTTPPacketConn) MTU() int { return c.mtu }
 
 func (c *HTTPPacketConn) SetEDNSUDPSize(size int) {
 	if size >= 512 && size <= 65507 {
-		c.ednsUDPSize = size
+		c.ednsUDPSize.Store(int32(size))
 	}
 }
 
@@ -76,7 +77,7 @@ func (c *HTTPPacketConn) Close() error {
 func (c *HTTPPacketConn) sendLoop() {
 	outQ := c.OutgoingQueue(turbotunnel.DummyAddr{})
 	qtype, isShort := parseClientRecordType(c.recordType)
-	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort, ednsUDPSize: c.ednsUDPSize}
+	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort}
 	ticker := time.NewTicker(120 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -105,6 +106,7 @@ func (c *HTTPPacketConn) sendLoop() {
 			}
 		}
 
+		helper.ednsUDPSize = int(c.ednsUDPSize.Load())
 		wire, err := helper.encodeQuery(payload)
 		if err != nil {
 			continue

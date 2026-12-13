@@ -30,6 +30,7 @@ type switchingPacketConn struct {
 	primaryAddr  net.Addr
 	fallbackAddr net.Addr
 	useFallback  bool
+	closed       bool
 	responseSeen bool
 	fallbackTmr  *time.Timer
 }
@@ -64,11 +65,16 @@ func (s *switchingPacketConn) markResponseSeen() {
 
 func (s *switchingPacketConn) switchToFallback() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.useFallback || s.responseSeen || s.fallback == nil {
+	if s.useFallback || s.responseSeen || s.fallback == nil || s.closed {
+		s.mu.Unlock()
 		return
 	}
 	s.useFallback = true
+	primary := s.primary
+	s.mu.Unlock()
+	if primary != nil {
+		_ = primary.SetReadDeadline(time.Now())
+	}
 }
 
 func (s *switchingPacketConn) current() (net.PacketConn, net.Addr) {
@@ -81,12 +87,21 @@ func (s *switchingPacketConn) current() (net.PacketConn, net.Addr) {
 }
 
 func (s *switchingPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	conn, _ := s.current()
-	n, addr, err := conn.ReadFrom(p)
-	if err == nil {
-		s.markResponseSeen()
+	for {
+		conn, _ := s.current()
+		n, addr, err := conn.ReadFrom(p)
+		if err == nil {
+			s.markResponseSeen()
+			return n, addr, nil
+		}
+		s.mu.RLock()
+		switched := s.useFallback && conn == s.primary && !s.closed
+		s.mu.RUnlock()
+		if switched {
+			continue
+		}
+		return n, addr, err
 	}
-	return n, addr, err
 }
 
 func (s *switchingPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
@@ -109,6 +124,7 @@ func (s *switchingPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 
 func (s *switchingPacketConn) Close() error {
 	s.mu.Lock()
+	s.closed = true
 	if s.fallbackTmr != nil {
 		s.fallbackTmr.Stop()
 	}
@@ -202,6 +218,15 @@ func ensurePort(rawAddr, defaultPort string) string {
 	return net.JoinHostPort(addr, defaultPort)
 }
 
+func udpNetworkForRemote(addr *net.UDPAddr) string {
+	if addr != nil {
+		if ip, ok := netip.AddrFromSlice(addr.IP); ok && ip.Unmap().Is6() {
+			return "udp6"
+		}
+	}
+	return "udp4"
+}
+
 func openUDPPacketConn(rawAddr string, observer DestinationObserver, protector SocketProtector) (net.PacketConn, net.Addr, error) {
 	addrStr := strings.TrimSpace(rawAddr)
 	if len(addrStr) >= 6 && strings.EqualFold(addrStr[:6], "udp://") {
@@ -215,10 +240,7 @@ func openUDPPacketConn(rawAddr string, observer DestinationObserver, protector S
 	if observer != nil && observer.CanReportDestination() {
 		observer.OnDestination(udpAddr.String())
 	}
-	netw := "udp4"
-	if ip, ok := netip.AddrFromSlice(udpAddr.IP); ok && ip.Is6() {
-		netw = "udp6"
-	}
+	netw := udpNetworkForRemote(udpAddr)
 	primary, err := listenProtectedUDP(netw, protector)
 	if err != nil {
 		return nil, nil, err

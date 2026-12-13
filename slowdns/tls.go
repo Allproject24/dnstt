@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	utls "github.com/refraction-networking/utls"
@@ -22,7 +23,7 @@ type TLSPacketConn struct {
 	domain     dns.Name
 	clientID   turbotunnel.ClientID
 	mtu         int
-	ednsUDPSize int
+	ednsUDPSize atomic.Int32
 	recordType string
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -57,7 +58,7 @@ func (c *TLSPacketConn) MTU() int { return c.mtu }
 
 func (c *TLSPacketConn) SetEDNSUDPSize(size int) {
 	if size >= 512 && size <= 65507 {
-		c.ednsUDPSize = size
+		c.ednsUDPSize.Store(int32(size))
 	}
 }
 
@@ -82,11 +83,12 @@ func (c *TLSPacketConn) Close() error {
 
 func (c *TLSPacketConn) runConnLoop() {
 	qtype, isShort := parseClientRecordType(c.recordType)
-	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort, ednsUDPSize: c.ednsUDPSize}
+	helper := &DNSPacketConn{domain: c.domain, clientID: c.clientID, qtype: qtype, shortTXT: isShort}
 	outQ := c.OutgoingQueue(turbotunnel.DummyAddr{})
 
 	for c.ctx.Err() == nil {
-		conn, err := utlsDialContextWithDialer(c.ctx, c.dialer, "tcp", c.addr, &utls.Config{}, c.helloID)
+		tlsHost, _, _ := net.SplitHostPort(c.addr)
+		conn, err := utlsDialContextWithDialer(c.ctx, c.dialer, "tcp", c.addr, &utls.Config{ServerName: tlsHost}, c.helloID)
 		if err != nil {
 			select {
 			case <-time.After(time.Second):
@@ -139,6 +141,7 @@ func (c *TLSPacketConn) runConnLoop() {
 			case <-ticker.C:
 				payload = nil
 			}
+			helper.ednsUDPSize = int(c.ednsUDPSize.Load())
 			wire, err := helper.encodeQuery(payload)
 			if err != nil {
 				continue

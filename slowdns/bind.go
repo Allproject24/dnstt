@@ -43,6 +43,25 @@ func StartCalibratedLimitedSessionsWithSocketProtector(listenAddr, nsDomain, dns
 	return startWithOptions(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, recordType, kcpWindow, nameSize, receiveSize, true, sessions, observer, protector)
 }
 
+func StartAutomaticWithSocketProtector(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist string, kcpWindow int, observer DestinationObserver, protector SocketProtector) error {
+	return startWithOptions(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, "auto", kcpWindow, 0, 0, true, 1, observer, protector)
+}
+
+func StartCalibratedSessionsWithSocketProtector(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, recordType string, kcpWindow int, sessions int, observer DestinationObserver, protector SocketProtector) error {
+	return startWithOptions(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, recordType, kcpWindow, 0, 0, true, sessions, observer, protector)
+}
+
+func StartConfiguredSessionsWithSocketProtector(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, recordType string, kcpWindow int, nameSize, receiveSize, sessions int, observer DestinationObserver, protector SocketProtector) error {
+	return startWithOptions(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, recordType, kcpWindow, nameSize, receiveSize, false, sessions, observer, protector)
+}
+
+func StartBondedSessionsWithSocketProtector(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, recordType string, kcpWindow int, sessions int, observer DestinationObserver, protector SocketProtector) error {
+	if recordType == "" || recordType == "auto" {
+		recordType = "bond"
+	}
+	return startWithOptions(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, recordType, kcpWindow, 0, 0, false, sessions, observer, protector)
+}
+
 func StartResolverSelectedSessionsWithSocketProtector(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, recordType string, kcpWindow int, sessions int, observer DestinationObserver, protector SocketProtector) error {
 	return startWithOptions(listenAddr, nsDomain, dnsAddr, pubkeyHex, utlsDist, recordType, kcpWindow, 0, 0, true, sessions, observer, protector)
 }
