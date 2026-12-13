@@ -116,6 +116,22 @@ func handleBondedConn(local net.Conn, sessions []*smux.Session) {
 		}
 		lanes = append(lanes, st)
 	}
+	if len(lanes) == 1 {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = io.Copy(lanes[0], local)
+			_ = lanes[0].Close()
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = io.Copy(local, lanes[0])
+			_ = local.Close()
+		}()
+		wg.Wait()
+		return
+	}
 	_ = bond.Bridge(local, lanes)
 }
 
@@ -165,6 +181,7 @@ func openNoiseClient(kcpConn *kcp.UDPSession, pubkey []byte, recordType string, 
 
 func attemptRecordSession(
 	ctx context.Context,
+	probeCtx context.Context,
 	inst *instanceEntry,
 	scheme, target string,
 	domain dns.Name,
@@ -233,10 +250,13 @@ func attemptRecordSession(
 			handshakeTimeout = automaticHandshakeTimeout
 		}
 		_ = kcpConn.SetDeadline(time.Now().Add(handshakeTimeout))
+		if probeCtx == nil {
+			probeCtx = ctx
+		}
 		doneWatch := make(chan struct{})
 		go func(kc *kcp.UDPSession, pc net.PacketConn, dw chan struct{}) {
 			select {
-			case <-ctx.Done():
+			case <-probeCtx.Done():
 				_ = kc.SetDeadline(time.Now())
 				_ = pc.Close()
 			case <-dw:
@@ -318,7 +338,7 @@ func runClient(ctx context.Context, inst *instanceEntry, listenTCP *net.TCPAddr,
 	if isAutoRecordType(opts.recordType) {
 		candidates := automaticStartingChoices(domain.String(), dnsAddr)
 		won, s, c, err := probeAutomaticChoices(ctx, candidates, func(pctx context.Context, cand string) ([]*smux.Session, []io.Closer, error) {
-			return attemptRecordSession(pctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, automaticProbeBudget, observer, protector)
+			return attemptRecordSession(ctx, pctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, automaticProbeBudget, observer, protector)
 		})
 		if err == nil {
 			sessions, closers = s, c
@@ -329,7 +349,7 @@ func runClient(ctx context.Context, inst *instanceEntry, listenTCP *net.TCPAddr,
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				s, c, retryErr := attemptRecordSession(ctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, automaticHandshakeTimeout, observer, protector)
+				s, c, retryErr := attemptRecordSession(ctx, ctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, automaticHandshakeTimeout, observer, protector)
 				if retryErr == nil {
 					sessions, closers = s, c
 					globalRecordCache.remember(selKey, cand)
@@ -344,7 +364,7 @@ func runClient(ctx context.Context, inst *instanceEntry, listenTCP *net.TCPAddr,
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			s, c, err := attemptRecordSession(ctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, automaticHandshakeTimeout, observer, protector)
+			s, c, err := attemptRecordSession(ctx, ctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, automaticHandshakeTimeout, observer, protector)
 			if err == nil {
 				sessions, closers = s, c
 				globalRecordCache.remember(selKey, cand)
