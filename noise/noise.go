@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/flynn/noise"
+	"golang.org/x/crypto/curve25519"
 )
 
 const (
@@ -181,7 +182,10 @@ func NewServerWithPrologue(rwc io.ReadWriteCloser, serverPrivkey []byte, prologu
 	if len(serverPrivkey) != 32 {
 		return nil, errors.New("invalid server private key length")
 	}
-	var pubkey [32]byte
+	pubkey, err := curve25519.X25519(serverPrivkey, curve25519.Basepoint)
+	if err != nil {
+		return nil, err
+	}
 	hs, err := noise.NewHandshakeState(noise.Config{
 		CipherSuite: cipherSuite,
 		Pattern:     noise.HandshakeNK,
@@ -189,7 +193,7 @@ func NewServerWithPrologue(rwc io.ReadWriteCloser, serverPrivkey []byte, prologu
 		Prologue:    prologue,
 		StaticKeypair: noise.DHKey{
 			Private: serverPrivkey,
-			Public:  pubkey[:],
+			Public:  pubkey,
 		},
 		Random: rand.Reader,
 	})

@@ -371,18 +371,21 @@ func handleSession(conn *kcp.UDPSession, privKey []byte, targetAddr, mode string
 	defer conn.Close()
 	noiseSock, err := openNoiseServer(conn, privKey, mode, calibrate)
 	if err != nil {
+		log.Printf("noise handshake failed: %v", err)
 		return
 	}
 	defer noise.RequestClose(noiseSock)
 
 	if calibrate {
 		if _, err := calibration.ServeCalibration(noiseSock); err != nil {
+			log.Printf("calibration failed: %v", err)
 			return
 		}
 	}
 
 	if requireAuth {
 		if _, err := sessionauth.ServerRequire(noiseSock, caPubHex); err != nil {
+			log.Printf("sessionauth failed: %v", err)
 			return
 		}
 	}
