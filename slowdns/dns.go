@@ -52,7 +52,7 @@ func computeUploadMTU(domain dns.Name) int {
 func parseClientRecordType(recordType string) (uint16, bool) {
 	rt := strings.ToLower(strings.TrimSpace(recordType))
 	switch {
-	case rt == "st" || rt == "ft" || strings.Contains(rt, "short") || strings.Contains(rt, "bond"):
+	case rt == "st" || rt == "ft" || rt == "bx" || strings.Contains(rt, "short") || strings.Contains(rt, "bond"):
 		return dns.RRTypeTXT, true
 	case rt == "lc" || strings.Contains(rt, "cname"):
 		return dns.RRTypeCNAME, false
@@ -62,7 +62,7 @@ func parseClientRecordType(recordType string) (uint16, bool) {
 		return dns.RRTypeNS, false
 	case rt == "tu" || rt == "srv" || strings.Contains(rt, "srv"):
 		return dns.RRTypeSRV, false
-	case rt == "bx" || rt == "null" || strings.Contains(rt, "null"):
+	case rt == "nl" || rt == "null" || strings.Contains(rt, "null"):
 		return dns.RRTypeNULL, false
 	case rt == "svcb" || strings.Contains(rt, "svcb"):
 		return dns.RRTypeSVCB, false

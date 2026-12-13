@@ -173,6 +173,7 @@ func attemptRecordSession(
 	helloID utls.ClientHelloID,
 	opts clientOptions,
 	recordType string,
+	handshakeTimeout time.Duration,
 	observer DestinationObserver,
 	protector SocketProtector,
 ) ([]*smux.Session, []io.Closer, error) {
@@ -228,7 +229,19 @@ func attemptRecordSession(
 		}
 		closers = append(closers, kcpConn)
 		configureClientKCP(kcpConn, mtu, opts.kcpWindow)
-		_ = kcpConn.SetDeadline(time.Now().Add(8 * time.Second))
+		if handshakeTimeout <= 0 {
+			handshakeTimeout = automaticHandshakeTimeout
+		}
+		_ = kcpConn.SetDeadline(time.Now().Add(handshakeTimeout))
+		doneWatch := make(chan struct{})
+		go func(kc *kcp.UDPSession, pc net.PacketConn, dw chan struct{}) {
+			select {
+			case <-ctx.Done():
+				_ = kc.SetDeadline(time.Now())
+				_ = pc.Close()
+			case <-dw:
+			}
+		}(kcpConn, pconn, doneWatch)
 
 		doCalibrate := opts.calibrate && i == 0
 		noiseSock, err := openNoiseClient(kcpConn, pubkey, recordType, doCalibrate)
@@ -236,6 +249,7 @@ func attemptRecordSession(
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
 				startupTimeoutMs.Store(8000)
 			}
+			close(doneWatch)
 			cleanup()
 			return nil, nil, err
 		}
@@ -257,6 +271,7 @@ func attemptRecordSession(
 
 		if opts.certHex != "" && opts.privHex != "" {
 			if err := sessionauth.ClientAuthenticate(noiseSock, opts.certHex, opts.privHex); err != nil {
+				close(doneWatch)
 				cleanup()
 				return nil, nil, err
 			}
@@ -267,9 +282,11 @@ func attemptRecordSession(
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
 				startupTimeoutMs.Store(8000)
 			}
+			close(doneWatch)
 			cleanup()
 			return nil, nil, err
 		}
+		close(doneWatch)
 		_ = kcpConn.SetDeadline(time.Time{})
 		closers = append(closers, smuxSess)
 		sessions = append(sessions, smuxSess)
@@ -292,24 +309,49 @@ func runClient(ctx context.Context, inst *instanceEntry, listenTCP *net.TCPAddr,
 		return err
 	}
 
-	candidates := recordOrder(domain.String(), dnsAddr, opts.recordType)
 	var (
 		sessions []*smux.Session
 		closers  []io.Closer
 		lastErr  error
 	)
 	selKey := domain.String() + "|" + dnsAddr
-	for _, cand := range candidates {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		s, c, err := attemptRecordSession(ctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, observer, protector)
+	if isAutoRecordType(opts.recordType) {
+		candidates := automaticStartingChoices(domain.String(), dnsAddr)
+		won, s, c, err := probeAutomaticChoices(ctx, candidates, func(pctx context.Context, cand string) ([]*smux.Session, []io.Closer, error) {
+			return attemptRecordSession(pctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, automaticProbeBudget, observer, protector)
+		})
 		if err == nil {
 			sessions, closers = s, c
-			globalRecordCache.remember(selKey, cand)
-			break
+			globalRecordCache.remember(selKey, won)
+		} else {
+			lastErr = err
+			for _, cand := range automaticRetryChoices(domain.String(), dnsAddr) {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				s, c, retryErr := attemptRecordSession(ctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, automaticHandshakeTimeout, observer, protector)
+				if retryErr == nil {
+					sessions, closers = s, c
+					globalRecordCache.remember(selKey, cand)
+					break
+				}
+				lastErr = retryErr
+			}
 		}
-		lastErr = err
+	} else {
+		candidates := recordOrder(domain.String(), dnsAddr, opts.recordType)
+		for _, cand := range candidates {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			s, c, err := attemptRecordSession(ctx, inst, scheme, target, domain, dnsAddr, pubkey, helloID, opts, cand, automaticHandshakeTimeout, observer, protector)
+			if err == nil {
+				sessions, closers = s, c
+				globalRecordCache.remember(selKey, cand)
+				break
+			}
+			lastErr = err
+		}
 	}
 	if len(sessions) == 0 {
 		globalRecordCache.forget(selKey)
@@ -342,7 +384,7 @@ func runClient(ctx context.Context, inst *instanceEntry, listenTCP *net.TCPAddr,
 			}
 			return err
 		}
-		if len(sessions) > 1 {
+		if len(sessions) > 1 || isBondType(opts.recordType) {
 			go handleBondedConn(conn, sessions)
 		} else {
 			go handleLocalConn(conn, sessions[0])

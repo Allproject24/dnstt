@@ -6,7 +6,7 @@ Implementasi lengkap tunnel DNS (`dnstt`) berbasis Go yang terdiri atas library 
 
 - **10 Tipe Record DNS + 6 Alias + Auto**:
   - Tipe penuh: `txt`, `short` (`shorttxt` + `CompactRecord` & EDNS0 `OPT`), `bond` (multi-lane), `cname`, `mx`, `ns`, `srv`, `null`, `svcb` (`64`), `https` (`65`).
-  - Alias 2-huruf: `st` / `ft` (`short`), `bx` (`bond`), `rx` (`txt`), `vx` (`cname`), `tu` (`null`), `lc` (`srv`).
+  - Alias 2-huruf: `st` / `ft` (`short`), `bx` (`bond`), `rx` (`txt`), `lc` (`cname`), `nl` (`null`), `tu` (`srv`), `vx` (`https`).
   - Mode `auto`: pemilihan otomatis dengan cache hasil probing & kalibrasi serta batas waktu handshake `8s`.
 - **Transport & Keamanan**:
   - Jalur DNS melalui **UDP**, **DoH** (DNS-over-HTTPS), dan **DoT** (DNS-over-TLS) dengan dukungan uTLS fingerprint, pemilihan resolver berbobot, serta fallback IPv6 ke IPv4 (`1.2s`).
