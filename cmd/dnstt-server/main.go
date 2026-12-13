@@ -335,13 +335,27 @@ func serveDNS(pc net.PacketConn, qconn *turbotunnel.QueuePacketConn, domain dns.
 				if ansType == 0 {
 					ansType = dns.RRTypeTXT
 				}
-				resp.Answers = []dns.RR{{
-					Name:  q.Name,
-					Type:  ansType,
-					Class: dns.ClassIN,
-					TTL:   60,
-					Data:  dns.EncodeRDataForType(ansType, respPayload, domain),
-				}}
+				switch ansType {
+				case dns.RRTypeCNAME, dns.RRTypeNS, dns.RRTypeMX, dns.RRTypeSRV:
+					maxChunk := dns.NameCarrierCapacity(domain)
+					for _, chunk := range dns.CompactRecord(respPayload, maxChunk) {
+						resp.Answers = append(resp.Answers, dns.RR{
+							Name:  q.Name,
+							Type:  ansType,
+							Class: dns.ClassIN,
+							TTL:   60,
+							Data:  dns.EncodeRDataForType(ansType, chunk, domain),
+						})
+					}
+				default:
+					resp.Answers = []dns.RR{{
+						Name:  q.Name,
+						Type:  ansType,
+						Class: dns.ClassIN,
+						TTL:   60,
+						Data:  dns.EncodeRDataForType(ansType, respPayload, domain),
+					}}
+				}
 			}
 		}
 		if wire, err := resp.WireFormat(); err == nil {

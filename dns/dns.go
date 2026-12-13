@@ -286,6 +286,22 @@ func DecodeRDataTXT(rdata []byte) ([]byte, error) {
 
 var cnameBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
+func NameCarrierCapacity(domain Name) int {
+	avail := 255 - len(domain.WireFormat())
+	if avail <= 1 {
+		return 24
+	}
+	maxChars := (avail / 64) * 63
+	if rem := avail % 64; rem > 1 {
+		maxChars += rem - 1
+	}
+	capBytes := (maxChars * 5) / 8
+	if capBytes < 24 {
+		return 24
+	}
+	return capBytes
+}
+
 func EncodeRDataCNAME(payload []byte, domain Name) []byte {
 	enc := cnameBase32.EncodeToString(payload)
 	var name Name
